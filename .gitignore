@@ -1,0 +1,6 @@
+build/
+libs/*.aar
+libs/*.jar
+debug.keystore
+*.apk
+*.idsig

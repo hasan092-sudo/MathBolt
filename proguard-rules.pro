@@ -1,0 +1,11 @@
+-dontwarn **
+-keep class com.shahriar.mathbolt.MainActivity { *; }
+-keep class com.shahriar.mathbolt.MainActivity$* { *; }
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_** { *; }
+-keep class com.google.firebase.components.** { *; }
+-keep class com.google.android.datatransport.** { *; }
+-keep class androidx.startup.** { *; }
+-keep class androidx.lifecycle.ProcessLifecycleInitializer { *; }
+-keep class androidx.emoji2.text.EmojiCompatInitializer { *; }
+-keepattributes Signature,Exceptions,InnerClasses,EnclosingMethod,*Annotation*

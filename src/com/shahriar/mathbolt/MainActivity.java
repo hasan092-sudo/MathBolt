@@ -1,0 +1,2698 @@
+package com.shahriar.mathbolt;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.*;
+import android.provider.MediaStore;
+import android.speech.*;
+import android.text.*;
+import android.util.TypedValue;
+import android.view.*;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.*;
+import java.io.*;
+import java.util.*;
+
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+
+/** MathBolt — BUET Math/Physics/Chemistry Solver.
+ *  Bangla + English together, no language selection: answer language follows
+ *  the language of the problem automatically. */
+public class MainActivity extends Activity {
+    // theme
+    boolean dark = true;
+    int BG, CARD, CARD2, INK, MUTED, ACCENT, ACCENT2, LINE, GOOD, WARN, BAD;
+    SharedPreferences prefs;
+    String mode = "offline"; // offline | auto | online
+    String subject = "auto";
+    int tab = 0;
+    FrameLayout content;
+    LinearLayout navBar;
+    TextView modePill;
+    // solve tab state
+    EditText problemInput;
+    LinearLayout resultBox;
+    Solution lastSolution;
+    String lastProblem = "";
+    // calculator state
+    String calcExpr = "";
+    double ans = 0, memory = 0;
+    boolean inv = false, deg = true;
+    TextView calcDisplay, calcPreview;
+    LinearLayout calcKeys;
+    // graph
+    EditText graphInput;
+    GraphView graphView;
+    TextView graphInfo;
+    // converter state
+    String convCat = "mass", convFromId = "lb", convToId = "kg", convValue = "5";
+    String libMode = "formulas"; // formulas | constants
+    // history
+    List<String[]> history = new ArrayList<>(); // problem, answer, status, fav, time
+    // premium UI state (v1.1.0): themes, calc session/tape, graph sliders
+    String themeName = "midnight"; // midnight | light | emerald | royal | sunset
+    boolean exactMode = false;
+    MathExtras.Session calcSession;
+    String calcMsg = ""; // one-shot session result shown in preview
+    LinearLayout tapeBox, sliderBox;
+    java.util.Map<Character, Double> paramVals = new java.util.LinkedHashMap<>();
+    // voice/photo
+    SpeechRecognizer recognizer;
+    Uri cameraUri;
+    static final int REQ_CAMERA = 11, REQ_GALLERY = 12, REQ_AUDIO = 13, REQ_CAM_PERM = 14;
+
+    int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        prefs = getSharedPreferences("mathbolt", MODE_PRIVATE);
+        dark = prefs.getBoolean("dark", true);
+        themeName = prefs.getString("themeName", dark ? "midnight" : "light");
+        exactMode = prefs.getBoolean("exactMode", false);
+        ensureSession();
+        mode = prefs.getString("mode", "offline");
+        loadHistory();
+        buildRoot();
+        showTab(0);
+    }
+
+    void palette() {
+        // Premium themes — all free/unlimited, no paywall (Photomath/Symbolab-style
+        // customization, own implementation). Contrast kept >=4.5:1 for body text
+        // (mobile-design-android + ui_design_impeccable craft-floor).
+        switch (themeName) {
+            case "light":
+                BG = 0xFFF4F6FF; CARD = 0xFFFFFFFF; CARD2 = 0xFFE8ECFF; INK = 0xFF141A33; MUTED = 0xFF4A5278;
+                ACCENT = 0xFFB96A00; ACCENT2 = 0xFF0B7A6E; LINE = 0xFFD5DBF5; dark = false; break;
+            case "emerald":
+                BG = 0xFF061410; CARD = 0xFF0C211A; CARD2 = 0xFF123128; INK = 0xFFEDFFF6; MUTED = 0xFF9CC9B4;
+                ACCENT = 0xFF34D399; ACCENT2 = 0xFFFBBF24; LINE = 0xFF1E4A3A; dark = true; break;
+            case "royal":
+                BG = 0xFF120826; CARD = 0xFF1D1038; CARD2 = 0xFF2A1850; INK = 0xFFF5EFFF; MUTED = 0xFFB9A8DE;
+                ACCENT = 0xFFC084FC; ACCENT2 = 0xFF38BDF8; LINE = 0xFF3B2570; dark = true; break;
+            case "sunset":
+                BG = 0xFF1C0F0A; CARD = 0xFF2A1810; CARD2 = 0xFF3A2115; INK = 0xFFFFF3E8; MUTED = 0xFFD8B49A;
+                ACCENT = 0xFFFF8A3D; ACCENT2 = 0xFFFFD166; LINE = 0xFF52301D; dark = true; break;
+            default: // midnight (original dark)
+                BG = 0xFF0B1020; CARD = 0xFF151B31; CARD2 = 0xFF1C2440; INK = 0xFFF2F4FF; MUTED = 0xFF9AA3C7;
+                ACCENT = 0xFFFFB300; ACCENT2 = 0xFF2DD4BF; LINE = 0xFF2A3358; dark = true; break;
+        }
+        GOOD = 0xFF22C55E; WARN = 0xFFF59E0B; BAD = 0xFFEF4444;
+    }
+    // customization prefs (all free): keypad height, font size, haptic, sound
+    int keyHeightDp() { return prefs.getString("keyHeight", "comfortable").equals("compact") ? 48 : 60; }
+    boolean fontLarge() { return prefs.getBoolean("fontLarge", false); }
+    float stepSp() { return fontLarge() ? 18f : 16f; }
+    void keyFeedback() {
+        if (prefs.getBoolean("haptic", true)) {
+            try {
+                Vibrator vib = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+                if (vib != null) vib.vibrate(VibrationEffect.createOneShot(12, VibrationEffect.DEFAULT_AMPLITUDE));
+            } catch (Throwable ignored) {}
+        }
+        if (prefs.getBoolean("sound", false)) {
+            try { getWindow().getDecorView().playSoundEffect(SoundEffectConstants.CLICK); }
+            catch (Throwable ignored) {}
+        }
+    }
+    void ensureSession() {
+        if (calcSession != null) return;
+        calcSession = new MathExtras.Session();
+        try {
+            String raw = prefs.getString("calcSession", "");
+            if (!raw.isEmpty()) calcSession.deserialize(raw);
+        } catch (Throwable ignored) {}
+    }
+    void persistSession() {
+        ensureSession();
+        try { prefs.edit().putString("calcSession", calcSession.serialize()).apply(); }
+        catch (Throwable ignored) {}
+    }
+
+    GradientDrawable round(int color, float radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color); g.setCornerRadius(dp(radius));
+        return g;
+    }
+    GradientDrawable roundStroke(int color, int stroke, float radius) {
+        GradientDrawable g = round(color, radius);
+        g.setStroke(dp(1), stroke);
+        return g;
+    }
+    TextView tv(String text, float sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(text); t.setTextSize(sp); t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        t.setLineSpacing(0, 1.15f);
+        return t;
+    }
+    Button btn(String text, int bg, int fg, float sp) {
+        Button b = new Button(this);
+        b.setText(text); b.setTextSize(sp); b.setTextColor(fg);
+        b.setBackground(round(bg, 14));
+        b.setAllCaps(false);
+        b.setMinHeight(dp(48));
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        return b;
+    }
+    LinearLayout col() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
+    LinearLayout row() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
+    LinearLayout.LayoutParams lp(int w, int h, float weight) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h, weight);
+        return p;
+    }
+    void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+
+    void buildRoot() {
+        palette();
+        LinearLayout root = col();
+        root.setBackgroundColor(BG);
+        root.setFitsSystemWindows(true);
+        // header
+        LinearLayout header = row();
+        header.setPadding(dp(16), dp(12), dp(12), dp(6));
+        TextView bolt = tv("⚡", 26, ACCENT, true);
+        header.addView(bolt);
+        LinearLayout titles = col();
+        titles.setPadding(dp(8), 0, 0, 0);
+        titles.addView(tv("MathBolt", 22, INK, true));
+        titles.addView(tv("BUET ভর্তি · HSC — গণিত · পদার্থ · রসায়ন", 12, MUTED, false));
+        header.addView(titles, lp(0, -2, 1));
+        modePill = tv("", 12, BG, true);
+        modePill.setPadding(dp(10), dp(5), dp(10), dp(5));
+        modePill.setBackground(round(ACCENT2, 20));
+        modePill.setOnClickListener(v -> cycleMode());
+        header.addView(modePill);
+        Button settings = btn("⚙", CARD, INK, 18);
+        settings.setMinWidth(dp(48));
+        LinearLayout.LayoutParams sp = lp(dp(48), dp(48), 0); sp.leftMargin = dp(8);
+        settings.setOnClickListener(v -> showSettings());
+        header.addView(settings, sp);
+        root.addView(header);
+        updateModePill();
+
+        content = new FrameLayout(this);
+        root.addView(content, lp(-1, 0, 1));
+
+        navBar = row();
+        navBar.setBackgroundColor(CARD);
+        navBar.setPadding(dp(4), dp(4), dp(4), dp(8));
+        String[][] tabs = {{"সমাধান", "Solve"}, {"ক্যালকুলেটর", "Calc"}, {"রূপান্তর", "Convert"}, {"গ্রাফ", "Graph"}, {"সূত্র·ধ্রুবক", "Library"}, {"ইতিহাস", "History"}};
+        String[] icons = {"✎", "⌗", "⇄", "∿", "Σ", "☰"};
+        for (int i = 0; i < tabs.length; i++) {
+            final int idx = i;
+            LinearLayout item = col();
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(dp(2), dp(6), dp(2), dp(4));
+            TextView ic = tv(icons[i], 18, MUTED, true); ic.setGravity(Gravity.CENTER);
+            TextView lb = tv(tabs[i][0], 12, MUTED, true); lb.setGravity(Gravity.CENTER);
+            TextView lb2 = tv(tabs[i][1], 9, MUTED, false); lb2.setGravity(Gravity.CENTER);
+            item.addView(ic); item.addView(lb); item.addView(lb2);
+            item.setTag(new TextView[]{ic, lb, lb2});
+            item.setOnClickListener(v -> showTab(idx));
+            navBar.addView(item, lp(0, -2, 1));
+        }
+        root.addView(navBar);
+        setContentView(root);
+    }
+
+    void updateModePill() {
+        String label = mode.equals("offline") ? "Offline · অফলাইন" : mode.equals("auto") ? "Auto · অটো" : "Online · অনলাইন";
+        modePill.setText(label);
+        modePill.setBackground(round(mode.equals("offline") ? ACCENT2 : ACCENT, 20));
+    }
+    void cycleMode() {
+        mode = mode.equals("offline") ? "auto" : mode.equals("auto") ? "online" : "offline";
+        prefs.edit().putString("mode", mode).apply();
+        updateModePill();
+        toast(mode.equals("offline") ? "Offline মোড: ইন্টারনেট ছাড়াই সব চলবে, নেটওয়ার্ক ব্যবহার হবে না।"
+            : mode.equals("auto") ? "Auto মোড: আগে অফলাইন, না পারলে অনলাইন (key থাকলে), দুটো মিলিয়ে যাচাই।"
+            : "Online মোড: নিজের API key দিয়ে AI; উত্তর যাচাইয়ের অবস্থাসহ দেখাবে।");
+        if (tab == 0) showTab(0);
+    }
+
+    void showTab(int idx) {
+        tab = idx;
+        for (int i = 0; i < navBar.getChildCount(); i++) {
+            View item = navBar.getChildAt(i);
+            TextView[] parts = (TextView[]) item.getTag();
+            int c = i == idx ? ACCENT : MUTED;
+            for (TextView p : parts) p.setTextColor(c);
+            item.setBackground(i == idx ? round(CARD2, 14) : null);
+        }
+        content.removeAllViews();
+        switch (idx) {
+            case 0: content.addView(solveScreen()); break;
+            case 1: content.addView(calcScreen()); break;
+            case 2: content.addView(convertScreen()); break;
+            case 3: content.addView(graphScreen()); break;
+            case 4: content.addView(formulasScreen()); break;
+            case 5: content.addView(historyScreen()); break;
+        }
+    }
+    ScrollView scroll(View v) {
+        ScrollView s = new ScrollView(this);
+        s.setFillViewport(true);
+        s.addView(v);
+        return s;
+    }
+
+    // ================= SOLVE =================
+    View solveScreen() {
+        LinearLayout page = col();
+        page.setPadding(dp(16), dp(8), dp(16), dp(24));
+        page.addView(tv("অঙ্ক দিন — লিখুন, বলুন বা ছবি তুলুন", 18, INK, true));
+        page.addView(tv("Type, speak or photograph — Bangla / English / মিশ্র, যেভাবেই হোক। উত্তর একই ভাষায় আসবে।", 13, MUTED, false));
+
+        // subject chips
+        LinearLayout chips = row();
+        chips.setPadding(0, dp(12), 0, dp(8));
+        String[][] subs = {{"auto", "অটো Auto"}, {"math", "গণিত Math"}, {"physics", "পদার্থ Physics"}, {"chemistry", "রসায়ন Chem"}};
+        for (String[] s : subs) {
+            Button c = btn(s[1], subject.equals(s[0]) ? ACCENT : CARD, subject.equals(s[0]) ? 0xFF1A1200 : INK, 13);
+            LinearLayout.LayoutParams p = lp(0, dp(44), 1); p.rightMargin = dp(6);
+            c.setOnClickListener(v -> { subject = s[0]; showTab(0); });
+            chips.addView(c, p);
+        }
+        page.addView(chips);
+
+        LinearLayout inputCard = col();
+        inputCard.setBackground(roundStroke(CARD, LINE, 18));
+        inputCard.setPadding(dp(14), dp(10), dp(14), dp(10));
+        problemInput = new EditText(this);
+        problemInput.setHint("যেমন: solve x^2-5x+6=0 · অন্তরজ x^3 sin x · pH of 0.01 M HCl · u=10 a=2 t=5 v=?");
+        problemInput.setHintTextColor(MUTED);
+        problemInput.setTextColor(INK);
+        problemInput.setTextSize(17);
+        problemInput.setBackground(null);
+        problemInput.setMinLines(2);
+        problemInput.setGravity(Gravity.TOP);
+        if (!lastProblem.isEmpty()) problemInput.setText(lastProblem);
+        inputCard.addView(problemInput);
+        LinearLayout actions = row();
+        Button voice = btn("🎤 বলুন Voice", CARD2, INK, 14);
+        Button photo = btn("📷 ছবি Photo", CARD2, INK, 14);
+        Button gallery = btn("🖼 গ্যালারি", CARD2, INK, 14);
+        voice.setOnClickListener(v -> startVoice());
+        photo.setOnClickListener(v -> startCamera());
+        gallery.setOnClickListener(v -> startGallery());
+        LinearLayout.LayoutParams ap = lp(0, dp(48), 1); ap.rightMargin = dp(6);
+        actions.addView(voice, ap);
+        LinearLayout.LayoutParams ap2 = lp(0, dp(48), 1); ap2.rightMargin = dp(6);
+        actions.addView(photo, ap2);
+        actions.addView(gallery, lp(0, dp(48), 1));
+        inputCard.addView(actions);
+        page.addView(inputCard);
+
+        Button solve = btn("⚡ সমাধান করুন  ·  Solve", ACCENT, 0xFF1A1200, 18);
+        LinearLayout.LayoutParams slp = lp(-1, dp(58), 0); slp.topMargin = dp(12);
+        solve.setOnClickListener(v -> doSolve());
+        page.addView(solve, slp);
+        Button toolsSolve = btn("🧰 Tools সরঞ্জাম — পরিসংখ্যান · ত্রিভুজ · স্থানাঙ্ক · সংখ্যাতত্ত্ব",
+            CARD2, ACCENT2, 14);
+        LinearLayout.LayoutParams tslp = lp(-1, dp(50), 0); tslp.topMargin = dp(8);
+        toolsSolve.setOnClickListener(v -> toolsDialog());
+        page.addView(toolsSolve, tslp);
+
+        page.addView(tv("চেষ্টা করে দেখুন · Try:", 13, MUTED, true));
+        String[] examples = {
+            "solve x^2-5x+6=0", "differentiate x^3*sin(x)", "integrate x*e^x from 0 to 1",
+            "limit (sin x)/x as x->0", "x+y=5; x-y=1", "সমাধান 2x+3=7",
+            "pH of 0.01 M HCl", "u=10 m/s a=2 m/s^2 t=5 s v=?",
+            "det [[2,3],[1,4]]", "sum GP a=1 r=0.5", "10C3", "factor x^2-9", "5 lb to kg", "৫ পাউন্ড কেজিতে"
+        };
+        LinearLayout exWrap = col();
+        for (int i = 0; i < examples.length; i += 2) {
+            LinearLayout r = row();
+            for (int j = i; j < Math.min(i + 2, examples.length); j++) {
+                final String ex = examples[j];
+                Button c = btn(ex, CARD, MUTED, 12);
+                c.setMinHeight(dp(40));
+                LinearLayout.LayoutParams p = lp(0, dp(40), 1); p.rightMargin = dp(6); p.topMargin = dp(6);
+                c.setOnClickListener(v -> { problemInput.setText(ex); doSolve(); });
+                r.addView(c, p);
+            }
+            exWrap.addView(r);
+        }
+        page.addView(exWrap);
+
+        resultBox = col();
+        resultBox.setPadding(0, dp(16), 0, 0);
+        page.addView(resultBox);
+        if (lastSolution != null) renderSolution(lastSolution);
+        return scroll(page);
+    }
+
+    void doSolve() {
+        String problem = problemInput.getText().toString().trim();
+        if (problem.isEmpty()) { toast("আগে অঙ্কটি লিখুন / বলুন / ছবি তুলুন।"); return; }
+        lastProblem = problem;
+        hideKeyboard();
+        // "graph ako ..." / "x^2+y^2=25 er graph" -> draw directly
+        try {
+            if (GraphEngine.isGraphCommand(problem)) {
+                java.util.List<GraphEngine.Curve> gc = GraphEngine.parseCommand(problem);
+                if (gc != null && !gc.isEmpty()) {
+                    StringBuilder gb = new StringBuilder();
+                    for (int i = 0; i < gc.size(); i++) {
+                        if (i > 0) gb.append("; ");
+                        gb.append(gc.get(i).text);
+                    }
+                    prefs.edit().putString("graphFn", gb.toString()).apply();
+                    showTab(3);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {}
+        boolean bn = Solver.detectBangla(problem);
+        Solution offline = null;
+        try { offline = Solver.solve(problem, subject); }
+        catch (Throwable t) { offline = Solver.unsupported(problem, bn, "ত্রুটি / Error"); }
+
+        if (mode.equals("offline")) {
+            lastSolution = offline;
+            renderSolution(offline);
+            saveHistory(problem, offline);
+            return;
+        }
+        String key = getApiKey();
+        if (key == null || key.isEmpty()) {
+            if (mode.equals("online")) {
+                Solution s = new Solution(offline.subject, bn ? "অনলাইন key নেই" : "No online key");
+                s.status = Solution.Status.UNCERTAIN;
+                s.step(bn ? "Online মোডের জন্য নিজের ফ্রি API key লাগবে (⚙ Settings)। key ছাড়া অনলাইন উত্তর বানানো হবে না — নিচে অফলাইন উত্তর দেওয়া হলো।"
+                          : "Online mode needs your own free API key (⚙ Settings). No fake online answer — offline result below.");
+                s.steps.addAll(offline.steps);
+                s.answer = offline.answer; s.numericAnswer = offline.numericAnswer;
+                lastSolution = s; renderSolution(s); saveHistory(problem, s);
+            } else {
+                lastSolution = offline; renderSolution(offline); saveHistory(problem, offline);
+                toast(bn ? "অফলাইন উত্তর দেওয়া হলো। অনলাইনের জন্য ⚙-এ ফ্রি key বসান।"
+                         : "Offline answer shown. Add a free key in ⚙ for online.");
+            }
+            return;
+        }
+        // online / auto with key
+        final Solution offFinal = offline;
+        boolean needOnline = mode.equals("online") || offline.status == Solution.Status.UNSUPPORTED
+            || offline.status == Solution.Status.UNCERTAIN;
+        if (!needOnline && mode.equals("auto")) {
+            // cross-check verified offline against online in background
+            lastSolution = offline; renderSolution(offline); saveHistory(problem, offline);
+            toast(bn ? "অফলাইন যাচাইকৃত উত্তর; অনলাইনের সঙ্গে মিলিয়ে দেখা হচ্ছে…" : "Offline verified; cross-checking online…");
+        } else {
+            showLoading(bn);
+        }
+        Online.solveAsync(prefs.getString("provider", "gemini"), prefs.getString("endpoint", ""),
+            prefs.getString("model", ""), key, problem, bn, offFinal, new Online.Callback() {
+                public void onResult(Solution s) {
+                    runOnUiThread(() -> { lastSolution = s; renderSolution(s); saveHistory(problem, s); });
+                }
+                public void onError(String msg) {
+                    runOnUiThread(() -> {
+                        if (mode.equals("auto") || offFinal.status != Solution.Status.UNSUPPORTED) {
+                            lastSolution = offFinal; renderSolution(offFinal);
+                            toast(msg + (bn ? " অফলাইন উত্তর দেখানো হলো।" : " Showing offline answer."));
+                        } else {
+                            Solution s = new Solution("math", bn ? "অনলাইন ব্যর্থ" : "Online failed");
+                            s.status = Solution.Status.UNCERTAIN;
+                            s.step(msg);
+                            s.steps.addAll(offFinal.steps);
+                            lastSolution = s; renderSolution(s);
+                        }
+                    });
+                }
+            });
+    }
+
+    void showLoading(boolean bn) {
+        resultBox.removeAllViews();
+        LinearLayout card = col();
+        card.setBackground(roundStroke(CARD, LINE, 18));
+        card.setPadding(dp(16), dp(16), dp(16), dp(16));
+        card.addView(tv(bn ? "⏳ অনলাইনে সমাধান করা হচ্ছে… উত্তর এলে যাচাই করে দেখানো হবে।"
+                           : "⏳ Solving online… the answer will be verified before showing.", 15, INK, false));
+        resultBox.addView(card);
+    }
+
+    void renderSolution(Solution s) {
+        if (resultBox == null) return;
+        boolean bn = Solver.detectBangla(lastProblem);
+        resultBox.removeAllViews();
+        LinearLayout card = col();
+        card.setBackground(roundStroke(CARD, LINE, 18));
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout head = row();
+        head.addView(tv(s.title.isEmpty() ? "সমাধান" : s.title, 17, INK, true), lp(0, -2, 1));
+        int sc = s.status == Solution.Status.VERIFIED ? GOOD
+               : s.status == Solution.Status.CONFLICT ? BAD : WARN;
+        TextView pill = tv(s.statusLabel(bn), 12, 0xFF10131F, true);
+        pill.setPadding(dp(10), dp(5), dp(10), dp(5));
+        pill.setBackground(round(sc, 20));
+        head.addView(pill);
+        card.addView(head);
+        // Expandable steps (Photomath/Symbolab style): first 3 shown, rest on tap;
+        // a muted "কেন? Why:" line under a step when the engine can explain it.
+        LinearLayout stepsBox = col();
+        card.addView(stepsBox);
+        final boolean[] expanded = {s.steps.size() <= 3};
+        Runnable renderSteps = new Runnable() {
+            public void run() {
+                stepsBox.removeAllViews();
+                int limit = expanded[0] ? s.steps.size() : Math.min(3, s.steps.size());
+                for (int i = 0; i < limit; i++) addStepView(stepsBox, s.steps.get(i), bn);
+                if (s.steps.size() > 3) {
+                    Button more = btn(expanded[0] ? "ধাপ কম দেখুন · Fewer steps"
+                            : "আরও ধাপ দেখুন · More steps (" + (s.steps.size() - 3) + ")",
+                        CARD2, ACCENT2, 14);
+                    LinearLayout.LayoutParams mp = lp(-1, dp(48), 0); mp.topMargin = dp(10);
+                    more.setOnClickListener(v -> { expanded[0] = !expanded[0]; run(); });
+                    stepsBox.addView(more, mp);
+                }
+            }
+        };
+        renderSteps.run();
+        if (!s.answer.isEmpty()) {
+            LinearLayout ansBox = col();
+            ansBox.setBackground(round(CARD2, 14));
+            ansBox.setPadding(dp(14), dp(10), dp(14), dp(10));
+            LinearLayout.LayoutParams alp = lp(-1, -2, 0); alp.topMargin = dp(12);
+            ansBox.addView(tv(bn ? "উত্তর · Answer" : "Answer · উত্তর", 12, ACCENT, true));
+            TextView ans = tv(s.answer, fontLarge() ? 24 : 21, INK, true);
+            ans.setTextIsSelectable(true);
+            ansBox.addView(ans);
+            card.addView(ansBox, alp);
+        }
+        if (!s.note.isEmpty()) {
+            TextView note = tv(s.note, 13, MUTED, false);
+            note.setPadding(0, dp(10), 0, 0);
+            card.addView(note);
+        }
+        LinearLayout acts = row();
+        acts.setPadding(0, dp(12), 0, 0);
+        Button copy = btn("কপি Copy", CARD2, INK, 13);
+        Button share = btn("শেয়ার Share", CARD2, INK, 13);
+        Button fav = btn("★ প্রিয়", CARD2, ACCENT, 13);
+        copy.setOnClickListener(v -> {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("MathBolt", lastProblem + "\n" + s.toText(bn)));
+            toast("কপি হয়েছে ✓");
+        });
+        share.setOnClickListener(v -> {
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType("text/plain");
+            i.putExtra(Intent.EXTRA_TEXT, lastProblem + "\n" + s.toText(bn) + "\n— MathBolt ⚡");
+            startActivity(Intent.createChooser(i, "শেয়ার করুন"));
+        });
+        fav.setOnClickListener(v -> { markFavorite(lastProblem); toast("★ প্রিয়তে রাখা হয়েছে"); });
+        LinearLayout.LayoutParams p1 = lp(0, dp(44), 1); p1.rightMargin = dp(6);
+        LinearLayout.LayoutParams p2 = lp(0, dp(44), 1); p2.rightMargin = dp(6);
+        acts.addView(copy, p1); acts.addView(share, p2); acts.addView(fav, lp(0, dp(44), 1));
+        // function/conic/equation answers get a Graph button
+        String graphCandidate = null;
+        try {
+            String prob = lastProblem == null ? "" : lastProblem;
+            if (prob.contains("x") && (prob.contains("=") || prob.contains("<") || prob.contains(">"))) {
+                java.util.List<GraphEngine.Curve> gc = GraphEngine.parseGraphInput(
+                    prob.replaceAll("(?i)^(solve|সমাধান|somadhan)\\s+", ""));
+                if (gc != null && !gc.isEmpty()) graphCandidate = prob.replaceAll("(?i)^(solve|সমাধান|somadhan)\\s+", "");
+            }
+        } catch (Throwable ignored) {}
+        if (graphCandidate != null) {
+            final String gf = graphCandidate;
+            Button graphBtn = btn("∿ Graph দেখো · See graph", ACCENT, 0xFF1A1200, 15);
+            LinearLayout.LayoutParams gbp = lp(-1, dp(50), 0); gbp.topMargin = dp(10);
+            graphBtn.setOnClickListener(v -> {
+                prefs.edit().putString("graphFn", gf).apply();
+                showTab(3);
+            });
+            card.addView(graphBtn, gbp);
+        }
+        card.addView(acts);
+        // Premium row (all free): alternative methods, practice, image export, LaTeX
+        LinearLayout acts2 = row();
+        acts2.setPadding(0, dp(8), 0, 0);
+        List<Button> extra = new ArrayList<>();
+        double[] quad = null;
+        try { quad = MathExtras.parseQuadratic(lastProblem); } catch (Throwable ignored) {}
+        if (quad != null) {
+            final double[] q = quad;
+            Button methods = btn("অন্য পদ্ধতি · Methods", CARD2, ACCENT2, 13);
+            methods.setOnClickListener(v -> {
+                try { showSolutionDialog("অন্য পদ্ধতি · Other methods",
+                        MathExtras.quadraticMethods(q[0], q[1], q[2], bn), bn); }
+                catch (Throwable t) { toast("অন্য পদ্ধতি দেখানো গেল না।"); }
+            });
+            extra.add(methods);
+        }
+        Button practice = btn("অনুশীলনী · Practice", CARD2, ACCENT2, 13);
+        practice.setOnClickListener(v -> practiceDialog(s, bn));
+        extra.add(practice);
+        Button image = btn("ছবি · Image", CARD2, INK, 13);
+        image.setOnClickListener(v -> exportSolutionImage(s, bn));
+        extra.add(image);
+        Button latex = btn("LaTeX কপি", CARD2, INK, 13);
+        latex.setOnClickListener(v -> {
+            try {
+                copyText(MathExtras.toLatex(lastProblem) + "\n" + MathExtras.toLatex(s.answer), "MathBolt LaTeX");
+                toast("LaTeX কপি হয়েছে ✓");
+            } catch (Throwable t) { toast("LaTeX করা গেল না।"); }
+        });
+        extra.add(latex);
+        for (int i = 0; i < extra.size(); i++) {
+            LinearLayout.LayoutParams ep = lp(0, dp(48), 1);
+            if (i < extra.size() - 1) ep.rightMargin = dp(6);
+            acts2.addView(extra.get(i), ep);
+        }
+        card.addView(acts2);
+        resultBox.addView(card);
+    }
+    void addStepView(LinearLayout box, String step, boolean bn) {
+        TextView t = tv(step, stepSp(), INK, false);
+        t.setPadding(0, dp(5), 0, 0);
+        t.setTextIsSelectable(true);
+        box.addView(t);
+        String why = null;
+        try { why = MathExtras.whyFor(step, bn); } catch (Throwable ignored) {}
+        if (why != null && !why.trim().isEmpty()) {
+            TextView w = tv("কেন? Why: " + why, 13, MUTED, false);
+            w.setPadding(dp(12), dp(2), 0, dp(2));
+            w.setTextIsSelectable(true);
+            box.addView(w);
+        }
+    }
+    /** Solution in a dialog: status pill, all steps + why lines, answer, copy. */
+    void showSolutionDialog(String title, Solution sol, boolean bn) {
+        if (sol == null) { toast("সমাধান পাওয়া যায়নি — ভুয়া উত্তর দেওয়া হবে না।"); return; }
+        LinearLayout page = col();
+        page.setPadding(dp(18), dp(14), dp(18), dp(18));
+        page.setBackgroundColor(BG);
+        page.addView(tv(title, 18, INK, true));
+        int sc = sol.status == Solution.Status.VERIFIED ? GOOD
+               : sol.status == Solution.Status.CONFLICT ? BAD : WARN;
+        TextView pill = tv(sol.statusLabel(bn), 12, 0xFF10131F, true);
+        pill.setPadding(dp(10), dp(5), dp(10), dp(5));
+        pill.setBackground(round(sc, 20));
+        LinearLayout pillRow = row(); pillRow.setPadding(0, dp(8), 0, dp(4));
+        pillRow.addView(pill);
+        page.addView(pillRow);
+        if (!sol.title.isEmpty()) page.addView(tv(sol.title, 15, ACCENT, true));
+        for (String step : sol.steps) addStepView(page, step, bn);
+        if (!sol.answer.isEmpty()) {
+            LinearLayout ansBox = col();
+            ansBox.setBackground(round(CARD2, 14));
+            ansBox.setPadding(dp(14), dp(10), dp(14), dp(10));
+            LinearLayout.LayoutParams alp = lp(-1, -2, 0); alp.topMargin = dp(12);
+            ansBox.addView(tv("উত্তর · Answer", 12, ACCENT, true));
+            TextView ans = tv(sol.answer, fontLarge() ? 23 : 20, INK, true);
+            ans.setTextIsSelectable(true);
+            ansBox.addView(ans);
+            page.addView(ansBox, alp);
+        }
+        if (!sol.note.isEmpty()) {
+            TextView note = tv(sol.note, 13, MUTED, false);
+            note.setPadding(0, dp(10), 0, 0);
+            page.addView(note);
+        }
+        Button copy = btn("কপি Copy", CARD2, INK, 14);
+        LinearLayout.LayoutParams cp = lp(-1, dp(48), 0); cp.topMargin = dp(14);
+        copy.setOnClickListener(v -> { copyText(sol.toText(bn), "MathBolt"); toast("কপি হয়েছে ✓"); });
+        page.addView(copy, cp);
+        new AlertDialog.Builder(this).setView(scroll(page)).show();
+    }
+    void practiceDialog(Solution s, boolean bn) {
+        List<String[]> items = null;
+        try { items = MathExtras.practice(lastProblem, bn); } catch (Throwable ignored) {}
+        if (items == null || items.isEmpty()) {
+            toast("এই অঙ্কের অনুশীলনী এখনো তৈরি করা যায়নি — ভুয়া অঙ্ক দেওয়া হবে না।");
+            return;
+        }
+        LinearLayout page = col();
+        page.setPadding(dp(18), dp(14), dp(18), dp(18));
+        page.setBackgroundColor(BG);
+        page.addView(tv("অনুশীলনী · Practice", 18, INK, true));
+        page.addView(tv("নিজে চেষ্টা করুন, তারপর উত্তর দেখুন। Try first, then reveal.", 13, MUTED, false));
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(scroll(page)).create();
+        int n = 1;
+        for (String[] it : items) {
+            if (it == null || it.length < 2) continue;
+            LinearLayout card = col();
+            card.setBackground(roundStroke(CARD, LINE, 14));
+            card.setPadding(dp(14), dp(10), dp(14), dp(10));
+            card.addView(tv(n++ + ". " + it[0], stepSp(), INK, true));
+            TextView ans = tv("উত্তর: " + it[1], 15, ACCENT2, true);
+            ans.setPadding(0, dp(6), 0, 0);
+            ans.setVisibility(View.GONE);
+            ans.setTextIsSelectable(true);
+            card.addView(ans);
+            LinearLayout r = row(); r.setPadding(0, dp(8), 0, 0);
+            Button reveal = btn("উত্তর দেখুন · Reveal", CARD2, INK, 13);
+            Button solveIt = btn("সমাধান করো · Solve it", ACCENT, 0xFF1A1200, 13);
+            reveal.setOnClickListener(v -> {
+                boolean show = ans.getVisibility() != View.VISIBLE;
+                ans.setVisibility(show ? View.VISIBLE : View.GONE);
+                reveal.setText(show ? "উত্তর লুকান · Hide" : "উত্তর দেখুন · Reveal");
+            });
+            final String prob = it[0];
+            solveIt.setOnClickListener(v -> {
+                dlg.dismiss();
+                showTab(0);
+                problemInput.setText(prob);
+                doSolve();
+            });
+            LinearLayout.LayoutParams rp1 = lp(0, dp(48), 1); rp1.rightMargin = dp(6);
+            r.addView(reveal, rp1);
+            r.addView(solveIt, lp(0, dp(48), 1));
+            card.addView(r);
+            LinearLayout.LayoutParams cp = lp(-1, -2, 0); cp.topMargin = dp(10);
+            page.addView(card, cp);
+        }
+        dlg.show();
+    }
+    /** Export the full solution card as a PNG to the gallery and open share. */
+    void exportSolutionImage(Solution s, boolean bn) {
+        try {
+            int width = dp(720), pad = dp(36);
+            int textW = width - pad * 2;
+            TextPaint titleP = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            titleP.setColor(ACCENT); titleP.setTextSize(dp(26)); titleP.setTypeface(Typeface.DEFAULT_BOLD);
+            TextPaint probP = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            probP.setColor(INK); probP.setTextSize(dp(22)); probP.setTypeface(Typeface.DEFAULT_BOLD);
+            TextPaint stepP = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            stepP.setColor(INK); stepP.setTextSize(dp(20));
+            TextPaint ansP = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            ansP.setColor(ACCENT2); ansP.setTextSize(dp(24)); ansP.setTypeface(Typeface.DEFAULT_BOLD);
+            TextPaint footP = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            footP.setColor(MUTED); footP.setTextSize(dp(16));
+            List<StaticLayout> blocks = new ArrayList<>();
+            blocks.add(layout("⚡ MathBolt", titleP, textW));
+            blocks.add(layout(lastProblem, probP, textW));
+            for (String step : s.steps) blocks.add(layout(step, stepP, textW));
+            if (!s.answer.isEmpty())
+                blocks.add(layout((bn ? "উত্তর: " : "Answer: ") + s.answer, ansP, textW));
+            blocks.add(layout(s.statusLabel(bn) + "  ·  MathBolt — BUET · HSC", footP, textW));
+            int height = pad * 2;
+            for (StaticLayout b : blocks) height += b.getHeight() + dp(14);
+            Bitmap bmp = Bitmap.createBitmap(width, Math.max(height, dp(200)), Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(bmp);
+            cv.drawColor(BG);
+            int y = pad;
+            for (StaticLayout b : blocks) {
+                cv.save(); cv.translate(pad, y); b.draw(cv); cv.restore();
+                y += b.getHeight() + dp(14);
+            }
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.TITLE, "MathBolt solution");
+            values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+            Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) { toast("ছবি রাখা গেল না।"); return; }
+            OutputStream os = getContentResolver().openOutputStream(uri);
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, os);
+            os.close();
+            toast("ছবি গ্যালারিতে রাখা হয়েছে ✓");
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType("image/png");
+            i.putExtra(Intent.EXTRA_STREAM, uri);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(i, "সমাধানের ছবি শেয়ার করুন"));
+        } catch (Exception e) {
+            toast("ছবি তৈরি করা গেল না: " + e.getMessage());
+        }
+    }
+    StaticLayout layout(String text, TextPaint paint, int width) {
+        return StaticLayout.Builder.obtain(text == null ? "" : text, 0,
+                text == null ? 0 : text.length(), paint, Math.max(width, 1))
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(0, 1.2f).build();
+    }
+    void hideKeyboard() {
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (getCurrentFocus() != null) imm.hideSoftInputFromWindow(getCurrentFocus().getWindowToken(), 0);
+    }
+
+    // ================= CALCULATOR =================
+    View calcScreen() {
+        LinearLayout page = col();
+        page.setPadding(dp(14), dp(6), dp(14), dp(10));
+        LinearLayout dispCard = col();
+        dispCard.setBackground(roundStroke(CARD, LINE, 18));
+        dispCard.setPadding(dp(16), dp(12), dp(16), dp(12));
+        calcDisplay = tv(calcExpr.isEmpty() ? "0" : calcExpr, fontLarge() ? 34 : 30, INK, true);
+        calcDisplay.setGravity(Gravity.END);
+        calcDisplay.setSingleLine(false);
+        calcPreview = tv("", fontLarge() ? 21 : 19, ACCENT2, true);
+        calcPreview.setGravity(Gravity.END);
+        dispCard.addView(calcDisplay);
+        dispCard.addView(calcPreview);
+        page.addView(dispCard);
+        LinearLayout toolRow = row();
+        toolRow.setPadding(0, dp(10), 0, 0);
+        Button constBtn = btn("CONST ধ্রুবক", CARD2, ACCENT2, 14);
+        Button convBtn = btn("CONV ⇄ রূপান্তর", CARD2, ACCENT2, 14);
+        Button formBtn = btn("Σ সূত্র", CARD2, ACCENT2, 14);
+        constBtn.setOnClickListener(v -> constantsDialog(true));
+        convBtn.setOnClickListener(v -> showTab(2));
+        formBtn.setOnClickListener(v -> formulasDialog());
+        LinearLayout.LayoutParams tp1 = lp(0, dp(48), 1); tp1.rightMargin = dp(6);
+        LinearLayout.LayoutParams tp2 = lp(0, dp(48), 1); tp2.rightMargin = dp(6);
+        toolRow.addView(constBtn, tp1); toolRow.addView(convBtn, tp2);
+        toolRow.addView(formBtn, lp(0, dp(48), 1));
+        page.addView(toolRow);
+        // Premium row (HiPER/Qalculate/SpeedCrunch style, all free):
+        // variables/functions, tools, exact-fraction toggle, big precision.
+        LinearLayout toolRow2 = row();
+        toolRow2.setPadding(0, dp(8), 0, 0);
+        Button varBtn = btn("VAR চলক", CARD2, ACCENT2, 14);
+        Button toolsBtn = btn("🧰 Tools সরঞ্জাম", CARD2, ACCENT2, 14);
+        Button exactBtn = btn(exactMode ? "Exact ভগ্নাংশ ✓" : "Exact ভগ্নাংশ", exactMode ? ACCENT : CARD2,
+            exactMode ? 0xFF1A1200 : INK, 13);
+        Button bigBtn = btn("Big নির্ভুল", CARD2, INK, 14);
+        varBtn.setOnClickListener(v -> varDialog());
+        toolsBtn.setOnClickListener(v -> toolsDialog());
+        exactBtn.setOnClickListener(v -> {
+            exactMode = !exactMode;
+            prefs.edit().putBoolean("exactMode", exactMode).apply();
+            showTab(1);
+        });
+        bigBtn.setOnClickListener(v -> bigPrecisionDialog());
+        LinearLayout.LayoutParams q1 = lp(0, dp(48), 1); q1.rightMargin = dp(6);
+        LinearLayout.LayoutParams q2 = lp(0, dp(48), 1.4f); q2.rightMargin = dp(6);
+        LinearLayout.LayoutParams q3 = lp(0, dp(48), 1.3f); q3.rightMargin = dp(6);
+        toolRow2.addView(varBtn, q1); toolRow2.addView(toolsBtn, q2);
+        toolRow2.addView(exactBtn, q3); toolRow2.addView(bigBtn, lp(0, dp(48), 1));
+        page.addView(toolRow2);
+        // History tape (SpeedCrunch/HiPER style): chips above the keypad
+        LinearLayout tapeHead = row();
+        tapeHead.setPadding(dp(2), dp(10), 0, 0);
+        TextView tapeTitle = tv("টেপ · Tape (চাপে বসবে, লম্বা চাপে মুছবে)", 12, MUTED, true);
+        tapeHead.addView(tapeTitle, lp(0, -2, 1));
+        TextView tapeClear = tv("✕ সব মুছুন", 12, BAD, true);
+        tapeClear.setPadding(dp(12), dp(6), dp(4), dp(6));
+        tapeClear.setOnClickListener(v -> {
+            prefs.edit().remove("calcTape").apply(); renderTape(); toast("টেপ মুছে গেছে");
+        });
+        tapeHead.addView(tapeClear);
+        page.addView(tapeHead);
+        HorizontalScrollView tapeScroll = new HorizontalScrollView(this);
+        tapeScroll.setHorizontalScrollBarEnabled(false);
+        tapeBox = row();
+        tapeScroll.addView(tapeBox);
+        page.addView(tapeScroll);
+        renderTape();
+        calcKeys = col();
+        calcKeys.setPadding(0, dp(10), 0, 0);
+        page.addView(calcKeys, lp(-1, 0, 1));
+        buildCalcKeys();
+        updateCalcPreview();
+        return page;
+    }
+    void buildCalcKeys() {
+        calcKeys.removeAllViews();
+        String[][] rows = inv ? new String[][]{
+            {"DEG", "INV", "MC", "MR", "M+", "⌫"},
+            {"asin", "acos", "atan", "sinh", "cosh", "tanh"},
+            {"π", "e", "x²", "xʸ", "√", "n!"},
+            {"7", "8", "9", "÷", "(", ")"},
+            {"4", "5", "6", "×", "ln", "log"},
+            {"1", "2", "3", "−", "nCr", "nPr"},
+            {"0", ".", "ANS", "+", "%", "="},
+            {"C", "±", "1/x", "|x|", "10ˣ", "eˣ"},
+        } : new String[][]{
+            {"DEG", "INV", "MC", "MR", "M+", "⌫"},
+            {"sin", "cos", "tan", "ln", "log", "√"},
+            {"π", "e", "x²", "xʸ", "(", ")"},
+            {"7", "8", "9", "÷", "n!", "%"},
+            {"4", "5", "6", "×", "nCr", "nPr"},
+            {"1", "2", "3", "−", "ANS", "±"},
+            {"0", ".", "C", "+", "=", "⌫"},
+        };
+        for (String[] r : rows) {
+            LinearLayout rowL = row();
+            for (String k : r) {
+                boolean isEq = k.equals("=");
+                boolean isOp = "÷×−+⌫C".contains(k);
+                boolean isNum = k.length() == 1 && Character.isDigit(k.charAt(0)) || k.equals(".");
+                Button b = btn(k.equals("DEG") ? (deg ? "DEG°" : "RAD") : k,
+                    isEq ? ACCENT : isNum ? CARD : CARD2,
+                    isEq ? 0xFF1A1200 : isOp ? ACCENT : INK, isNum ? 20 : 15);
+                LinearLayout.LayoutParams p = lp(0, dp(keyHeightDp()), 1);
+                p.rightMargin = dp(5); p.topMargin = dp(5);
+                final String key = k;
+                b.setOnClickListener(v -> calcKey(key));
+                b.setOnLongClickListener(v -> {
+                    if (key.equals("⌫")) { calcExpr = ""; refreshCalc(); return true; }
+                    return false;
+                });
+                rowL.addView(b, p);
+            }
+            calcKeys.addView(rowL);
+        }
+        TextView hint = tv("লাইভ উত্তর উপরে দেখায় — = চাপার আগেই। fx-991CW-এর চেয়ে দ্রুত ⚡  ·  Live preview, no need to press =",
+            12, MUTED, false);
+        hint.setPadding(dp(4), dp(8), dp(4), 0);
+        calcKeys.addView(hint);
+    }
+    void calcKey(String k) {
+        keyFeedback();
+        if (!k.equals("=")) calcMsg = "";
+        switch (k) {
+            case "C": calcExpr = ""; break;
+            case "⌫": if (!calcExpr.isEmpty()) calcExpr = calcExpr.substring(0, calcExpr.length() - 1); break;
+            case "DEG": deg = !deg; buildCalcKeys(); break;
+            case "INV": inv = !inv; buildCalcKeys(); break;
+            case "MC": memory = 0; toast("Memory মুছে গেছে"); break;
+            case "MR": calcExpr += trimNum(memory); break;
+            case "M+": { Double v = calcValue(); if (v != null) { memory += v; toast("M = " + Expr.fmtNum(memory)); } break; }
+            case "ANS": calcExpr += "ans"; break;
+            case "π": calcExpr += "π"; break;
+            case "x²": calcExpr += "^2"; break;
+            case "xʸ": calcExpr += "^"; break;
+            case "√": calcExpr += "√("; break;
+            case "n!": calcExpr += "!"; break;
+            case "÷": calcExpr += "/"; break;
+            case "×": calcExpr += "*"; break;
+            case "−": calcExpr += "-"; break;
+            case "±": calcExpr = calcExpr.startsWith("-(") ? calcExpr.substring(2, calcExpr.length() - 1) : "-(" + calcExpr + ")"; break;
+            case "1/x": calcExpr = "1/(" + calcExpr + ")"; break;
+            case "|x|": calcExpr += "abs("; break;
+            case "10ˣ": calcExpr += "10^("; break;
+            case "eˣ": calcExpr += "e^("; break;
+            case "nCr": calcExpr += "C"; break;
+            case "nPr": calcExpr += "P"; break;
+            case "=": {
+                String input = calcExpr.trim();
+                // Variables/functions (Qalculate style): only route to the Session
+                // when the input is an assignment/definition OR mentions a defined
+                // var/func name — normal arithmetic never touches it, so plain
+                // calculation cannot break.
+                if (sessionApplicable(input)) {
+                    String out = null;
+                    try { out = calcSession.handle(input); } catch (Throwable ignored) {}
+                    if (out != null) {
+                        persistSession();
+                        appendTape(input + " = " + out);
+                        history.add(0, new String[]{input + " =", out, "VERIFIED", "0",
+                            String.valueOf(System.currentTimeMillis())});
+                        persistHistory();
+                        String num = out.trim();
+                        if (num.matches("-?\\d+(\\.\\d+)?([eE][+-]?\\d+)?")) {
+                            ans = Double.parseDouble(num);
+                            calcExpr = num; calcMsg = "";
+                        } else {
+                            calcExpr = ""; calcMsg = out;
+                        }
+                        break;
+                    }
+                    // handle() declined -> fall through to normal evaluation
+                }
+                Double v = calcValue();
+                if (v != null) {
+                    ans = v;
+                    appendTape(input + " = " + Expr.fmtNum(v));
+                    String[] h = {calcExpr + " =", Expr.fmtNum(v), "VERIFIED", "0", String.valueOf(System.currentTimeMillis())};
+                    history.add(0, h); persistHistory();
+                    calcExpr = trimNum(v);
+                }
+                break;
+            }
+            default:
+                if (Arrays.asList("sin","cos","tan","asin","acos","atan","sinh","cosh","tanh","ln","log").contains(k))
+                    calcExpr += k + "(";
+                else calcExpr += k;
+        }
+        refreshCalc();
+    }
+    String trimNum(double v) {
+        String s = Expr.fmtNum(v);
+        if (s.contains(" (≈")) s = s.substring(0, s.indexOf(" (≈"));
+        if (s.contains("/")) s = String.valueOf(v);
+        return s.replace("−", "-").replace("×10^", "e");
+    }
+    Double calcValue() {
+        if (calcExpr.trim().isEmpty()) return null;
+        String e = calcExpr.replace("π", "pi").replace("√", "sqrt").replace("ans", "(" + ans + ")");
+        ensureSession();
+        for (java.util.Map.Entry<String, Double> en : calcSession.vars.entrySet()) {
+            e = e.replaceAll("\\b" + java.util.regex.Pattern.quote(en.getKey()) + "\\b",
+                "(" + en.getValue() + ")");
+        }
+        // nCr/nPr inside expression: replace aCb pattern iteratively
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+(?:\\.\\d+)?)([CP])(\\d+(?:\\.\\d+)?)").matcher(e);
+            StringBuffer sb = new StringBuffer();
+            while (m.find()) {
+                double n = Double.parseDouble(m.group(1)), r = Double.parseDouble(m.group(3));
+                double v = m.group(2).equals("C") ? Expr.nCr(n, r) : Expr.nPr(n, r);
+                m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement("(" + v + ")"));
+            }
+            m.appendTail(sb);
+            e = sb.toString();
+            // auto-close brackets for live preview
+            int open = 0; for (char c : e.toCharArray()) { if (c == '(') open++; if (c == ')') open--; }
+            while (open-- > 0) e += ")";
+            boolean oldDeg = Expr.DEG; Expr.DEG = deg;
+            Expr.Cpx c = Expr.parse(e).eval(null);
+            Expr.DEG = oldDeg;
+            if (Math.abs(c.im) > 1e-12) return null;
+            return c.re;
+        } catch (Exception ex) { return null; }
+    }
+    void refreshCalc() {
+        if (calcDisplay == null) return;
+        calcDisplay.setText(calcExpr.isEmpty() ? "0" : calcExpr);
+        updateCalcPreview();
+    }
+    void updateCalcPreview() {
+        if (calcPreview == null) return;
+        if (!calcMsg.isEmpty()) { calcPreview.setText(calcMsg); return; }
+        Double v = calcValue();
+        if (v == null) { calcPreview.setText(calcExpr.isEmpty() ? "" : "…"); return; }
+        if (exactMode) {
+            String frac = null;
+            try { frac = MathExtras.exactFraction(normalizedCalcExpr()); } catch (Throwable ignored) {}
+            if (frac == null || frac.trim().isEmpty()) {
+                try { frac = MathExtras.toFraction(v); } catch (Throwable ignored) {}
+            }
+            if (frac != null && frac.contains("/")) {
+                calcPreview.setText("= " + frac + "  (≈ " + Expr.fmtNum(v) + ")");
+                return;
+            }
+        }
+        calcPreview.setText("= " + Expr.fmtNum(v));
+    }
+    String normalizedCalcExpr() {
+        return calcExpr.replace("π", "pi").replace("√", "sqrt")
+            .replace("ans", "(" + ans + ")").trim();
+    }
+    boolean sessionApplicable(String input) {
+        if (input == null || input.isEmpty()) return false;
+        ensureSession();
+        // assignment a=5 or definition f(x)=x^2
+        if (input.matches("^[A-Za-z]\\w*\\s*(\\(\\s*[A-Za-z]\\s*\\))?\\s*=.*")) return true;
+        for (String name : calcSession.vars.keySet())
+            if (input.matches(".*\\b" + java.util.regex.Pattern.quote(name) + "\\b.*")) return true;
+        for (String name : calcSession.funcs.keySet())
+            if (input.matches(".*\\b" + java.util.regex.Pattern.quote(name) + "\\s*\\(.*")) return true;
+        return false;
+    }
+    // ---- history tape (max 50, persisted) ----
+    List<String> tapeEntries() {
+        List<String> out = new ArrayList<>();
+        for (String line : prefs.getString("calcTape", "").split("\n"))
+            if (!line.trim().isEmpty()) out.add(line);
+        return out;
+    }
+    void appendTape(String entry) {
+        List<String> items = tapeEntries();
+        items.add(entry);
+        while (items.size() > 50) items.remove(0);
+        prefs.edit().putString("calcTape", String.join("\n", items)).apply();
+        renderTape();
+    }
+    void renderTape() {
+        if (tapeBox == null) return;
+        tapeBox.removeAllViews();
+        List<String> items = tapeEntries();
+        if (items.isEmpty()) {
+            tapeBox.addView(tv("এখনো কিছু নেই — = চাপলেই এখানে জমবে", 12, MUTED, false));
+            return;
+        }
+        for (int i = 0; i < items.size(); i++) {
+            final int idx = i;
+            final String entry = items.get(i);
+            Button chip = btn(entry, CARD, MUTED, 12);
+            chip.setMinHeight(dp(40));
+            LinearLayout.LayoutParams cp = lp(-2, dp(40), 0); cp.rightMargin = dp(6);
+            chip.setOnClickListener(v -> {
+                int eq = entry.lastIndexOf(" = ");
+                calcExpr = eq > 0 ? entry.substring(0, eq) : entry;
+                calcMsg = "";
+                refreshCalc();
+            });
+            chip.setOnLongClickListener(v -> {
+                List<String> cur = tapeEntries();
+                if (idx < cur.size()) cur.remove(idx);
+                prefs.edit().putString("calcTape", String.join("\n", cur)).apply();
+                renderTape();
+                toast("টেপ থেকে মুছে গেছে");
+                return true;
+            });
+            tapeBox.addView(chip, cp);
+        }
+    }
+    void varDialog() {
+        ensureSession();
+        LinearLayout page = col();
+        page.setPadding(dp(18), dp(14), dp(18), dp(18));
+        page.setBackgroundColor(BG);
+        page.addView(tv("চলক ও ফাংশন · Variables & Functions", 17, INK, true));
+        page.addView(tv("ক্যালকুলেটরে লিখুন: a=5 তারপর = · f(x)=x^2 তারপর = · এরপর a+f(2) লিখে = চাপলেই হবে। চাপ দিলে নাম বসবে।",
+            13, MUTED, false));
+        LinearLayout list = col();
+        page.addView(list);
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(scroll(page)).create();
+        Runnable render = new Runnable() {
+            public void run() {
+                list.removeAllViews();
+                if (calcSession.vars.isEmpty() && calcSession.funcs.isEmpty()) {
+                    TextView empty = tv("\nএখনো কোনো চলক/ফাংশন নেই। উপরের মতো করে বানান — সব ফ্রি, সীমা নেই।",
+                        14, MUTED, false);
+                    list.addView(empty);
+                    return;
+                }
+                for (java.util.Map.Entry<String, Double> en : calcSession.vars.entrySet()) {
+                    list.addView(varRow(en.getKey(), en.getKey() + " = " + Expr.fmtNum(en.getValue()),
+                        en.getKey(), true, this));
+                }
+                for (java.util.Map.Entry<String, String> en : calcSession.funcs.entrySet()) {
+                    list.addView(varRow(en.getKey(), en.getKey() + "(x) = " + en.getValue(),
+                        en.getKey() + "(", false, this));
+                }
+            }
+        };
+        render.run();
+        dlg.show();
+        varDialogRef = dlg;
+    }
+    AlertDialog varDialogRef;
+    View varRow(String name, String label, String insert, boolean isVar, Runnable rerender) {
+        LinearLayout r = row();
+        r.setBackground(roundStroke(CARD, LINE, 12));
+        r.setPadding(dp(14), dp(8), dp(8), dp(8));
+        r.addView(tv(label, 16, INK, true), lp(0, -2, 1));
+        TextView del = tv("✕ মুছুন", 13, BAD, true);
+        del.setPadding(dp(12), dp(10), dp(8), dp(10));
+        del.setOnClickListener(v -> {
+            if (isVar) calcSession.vars.remove(name); else calcSession.funcs.remove(name);
+            persistSession();
+            rerender.run();
+            toast(name + " মুছে গেছে");
+        });
+        r.addView(del);
+        LinearLayout.LayoutParams rp = lp(-1, -2, 0); rp.topMargin = dp(8);
+        r.setLayoutParams(rp);
+        r.setOnClickListener(v -> {
+            calcExpr += insert;
+            if (varDialogRef != null) varDialogRef.dismiss();
+            if (tab == 1) refreshCalc(); else showTab(1);
+        });
+        return r;
+    }
+    void bigPrecisionDialog() {
+        String expr = normalizedCalcExpr();
+        LinearLayout page = col();
+        page.setPadding(dp(18), dp(14), dp(18), dp(18));
+        page.setBackgroundColor(BG);
+        page.addView(tv("Big নির্ভুলতা · 30-digit precision", 17, INK, true));
+        page.addView(tv(expr.isEmpty() ? "(ক্যালকুলেটরে আগে রাশি লিখুন)" : expr, 15, MUTED, false));
+        String result;
+        if (expr.isEmpty()) result = "আগে ক্যালকুলেটরে একটি রাশি লিখুন, তারপর Big চাপুন।";
+        else {
+            try { result = MathExtras.evalBig(expr, 30); }
+            catch (Throwable t) {
+                result = "এই রাশি 30-অঙ্ক নির্ভুলতায় হিসাব করা গেল না"
+                    + (t.getMessage() == null ? "।" : ": " + t.getMessage())
+                    + "\nভুয়া অঙ্ক বানানো হবে না।";
+            }
+        }
+        TextView res = tv(result, 17, ACCENT2, true);
+        res.setPadding(0, dp(12), 0, 0);
+        res.setTextIsSelectable(true);
+        page.addView(res);
+        Button copy = btn("কপি Copy", CARD2, INK, 14);
+        LinearLayout.LayoutParams cp = lp(-1, dp(48), 0); cp.topMargin = dp(14);
+        final String toCopy = result;
+        copy.setOnClickListener(v -> { copyText(toCopy, "MathBolt Big"); toast("কপি হয়েছে ✓"); });
+        page.addView(copy, cp);
+        new AlertDialog.Builder(this).setView(scroll(page)).show();
+    }
+
+    // ================= TOOLS (statistics / triangle / coordinate / number theory) =================
+    // WolframAlpha/Symbolab/GeoGebra-style toolboxes, own implementation, all free.
+    EditText toolInput(String hint, boolean numeric) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setHintTextColor(MUTED); e.setTextColor(INK); e.setTextSize(16);
+        e.setBackground(roundStroke(CARD, LINE, 12));
+        e.setPadding(dp(14), dp(10), dp(14), dp(10));
+        if (numeric) e.setInputType(InputType.TYPE_CLASS_NUMBER
+            | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED);
+        LinearLayout.LayoutParams ep = lp(-1, dp(54), 0); ep.topMargin = dp(10);
+        e.setLayoutParams(ep);
+        return e;
+    }
+    LinearLayout toolPage(String title, String sub) {
+        LinearLayout page = col();
+        page.setPadding(dp(18), dp(14), dp(18), dp(18));
+        page.setBackgroundColor(BG);
+        page.addView(tv(title, 18, INK, true));
+        page.addView(tv(sub, 13, MUTED, false));
+        return page;
+    }
+    void toolsDialog() {
+        LinearLayout page = toolPage("🧰 Tools সরঞ্জাম",
+            "সব ফ্রি, সীমা নেই · Everything free and unlimited");
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(scroll(page)).create();
+        String[][] items = {
+            {"📊 পরিসংখ্যান · Statistics", "mean, median, mode, SD, variance…"},
+            {"△ ত্রিভুজ সমাধান · Triangle solver", "SSS / SAS / ASA — সব বাহু ও কোণ"},
+            {"📍 স্থানাঙ্ক জ্যামিতি · Coordinate geometry", "distance, midpoint, slope, line…"},
+            {"🔢 সংখ্যাতত্ত্ব ও ভিত্তি · Number theory & bases", "gcd, lcm, prime, binary/hex…"},
+        };
+        for (int i = 0; i < items.length; i++) {
+            final int idx = i;
+            LinearLayout card = col();
+            card.setBackground(roundStroke(CARD, LINE, 14));
+            card.setPadding(dp(16), dp(12), dp(16), dp(12));
+            card.addView(tv(items[i][0], 16, INK, true));
+            card.addView(tv(items[i][1], 13, MUTED, false));
+            LinearLayout.LayoutParams cp = lp(-1, -2, 0); cp.topMargin = dp(10);
+            card.setOnClickListener(v -> {
+                dlg.dismiss();
+                if (idx == 0) statsDialog();
+                else if (idx == 1) triangleDialog();
+                else if (idx == 2) coordinateDialog();
+                else numberTheoryDialog();
+            });
+            page.addView(card, cp);
+        }
+        dlg.show();
+    }
+    void statsDialog() {
+        LinearLayout page = toolPage("📊 পরিসংখ্যান · Statistics",
+            "সংখ্যাগুলো কমা বা ফাঁক দিয়ে লিখুন · e.g. 2, 4, 4, 4, 5, 5, 7, 9");
+        EditText input = toolInput("2, 4, 4, 4, 5, 5, 7, 9", false);
+        input.setMinLines(2);
+        page.addView(input);
+        Button go = btn("হিসাব করুন · Compute", ACCENT, 0xFF1A1200, 16);
+        LinearLayout.LayoutParams gp = lp(-1, dp(54), 0); gp.topMargin = dp(12);
+        page.addView(go, gp);
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(scroll(page)).create();
+        go.setOnClickListener(v -> {
+            String text = input.getText().toString().trim();
+            if (text.isEmpty()) { toast("আগে সংখ্যাগুলো লিখুন।"); return; }
+            try {
+                Solution sol = MathExtras.statsSolution(text, true);
+                dlg.dismiss();
+                showSolutionDialog("📊 পরিসংখ্যান · Statistics", sol, true);
+            } catch (Throwable t) { toast("পরিসংখ্যান হিসাব করা গেল না — সংখ্যাগুলো ঠিক করে লিখুন।"); }
+        });
+        dlg.show();
+    }
+    void triangleDialog() {
+        LinearLayout page = toolPage("△ ত্রিভুজ সমাধান · Triangle solver",
+            "যা জানা আছে বেছে নিন, মান বসান — বাকি সব বাহু ও কোণ বের হবে।");
+        final String[] modeT = {"SSS"};
+        LinearLayout chips = row(); chips.setPadding(0, dp(12), 0, 0);
+        TextView labels = tv("", 14, ACCENT, true);
+        labels.setPadding(0, dp(12), 0, 0);
+        EditText f1 = toolInput("", true), f2 = toolInput("", true), f3 = toolInput("", true);
+        Runnable refreshLabels = () -> {
+            if (modeT[0].equals("SSS")) {
+                labels.setText("তিন বাহু · Three sides");
+                f1.setHint("a"); f2.setHint("b"); f3.setHint("c");
+            } else if (modeT[0].equals("SAS")) {
+                labels.setText("দুই বাহু ও মাঝের কোণ · Two sides + included angle");
+                f1.setHint("b"); f2.setHint("কোণ A (ডিগ্রি)"); f3.setHint("c");
+            } else {
+                labels.setText("দুই কোণ ও মাঝের বাহু · Two angles + included side");
+                f1.setHint("কোণ A (ডিগ্রি)"); f2.setHint("বাহু c"); f3.setHint("কোণ B (ডিগ্রি)");
+            }
+        };
+        for (String m : new String[]{"SSS", "SAS", "ASA"}) {
+            Button chip = btn(m, CARD2, INK, 15);
+            LinearLayout.LayoutParams cp = lp(0, dp(50), 1); cp.rightMargin = dp(6);
+            chip.setOnClickListener(v -> {
+                modeT[0] = m;
+                for (int i = 0; i < chips.getChildCount(); i++) {
+                    Button b = (Button) chips.getChildAt(i);
+                    boolean sel = b.getText().toString().equals(m);
+                    b.setBackground(round(sel ? ACCENT : CARD2, 14));
+                    b.setTextColor(sel ? 0xFF1A1200 : INK);
+                }
+                refreshLabels.run();
+            });
+            chips.addView(chip, cp);
+        }
+        page.addView(chips);
+        page.addView(labels);
+        page.addView(f1); page.addView(f2); page.addView(f3);
+        Button go = btn("সমাধান · Solve triangle", ACCENT, 0xFF1A1200, 16);
+        LinearLayout.LayoutParams gp = lp(-1, dp(54), 0); gp.topMargin = dp(14);
+        page.addView(go, gp);
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(scroll(page)).create();
+        // select SSS initially
+        chips.getChildAt(0).performClick();
+        go.setOnClickListener(v -> {
+            double v1, v2, v3;
+            try {
+                v1 = Double.parseDouble(f1.getText().toString().trim());
+                v2 = Double.parseDouble(f2.getText().toString().trim());
+                v3 = Double.parseDouble(f3.getText().toString().trim());
+            } catch (Exception e) { toast("তিনটি মানই সংখ্যায় লিখুন।"); return; }
+            try {
+                Solution sol = modeT[0].equals("SSS") ? MathExtras.triangleSSS(v1, v2, v3, true)
+                    : modeT[0].equals("SAS") ? MathExtras.triangleSAS(v1, v2, v3, true)
+                    : MathExtras.triangleASA(v1, v2, v3, true);
+                dlg.dismiss();
+                showSolutionDialog("△ ত্রিভুজ · Triangle (" + modeT[0] + ")", sol, true);
+            } catch (Throwable t) {
+                toast("এই মান দিয়ে ত্রিভুজ হয় না — মানগুলো যাচাই করুন।");
+            }
+        });
+        dlg.show();
+    }
+    void coordinateDialog() {
+        LinearLayout page = toolPage("📍 স্থানাঙ্ক জ্যামিতি · Coordinate geometry",
+            "উদাহরণ · Examples:\ndistance (1,2) (4,6)\nmidpoint (1,2) (4,6)\nslope (1,2) (4,6)\nline through (1,2) (4,6)");
+        EditText input = toolInput("distance (1,2) (4,6)", false);
+        page.addView(input);
+        Button go = btn("সমাধান · Solve", ACCENT, 0xFF1A1200, 16);
+        LinearLayout.LayoutParams gp = lp(-1, dp(54), 0); gp.topMargin = dp(12);
+        page.addView(go, gp);
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(scroll(page)).create();
+        go.setOnClickListener(v -> {
+            String text = input.getText().toString().trim();
+            if (text.isEmpty()) { toast("আগে লিখুন — উপরের উদাহরণের মতো।"); return; }
+            Solution sol = null;
+            try { sol = MathExtras.coordinate(text, true); } catch (Throwable ignored) {}
+            if (sol == null) {
+                toast("এই লেখা বোঝা যায়নি — উদাহরণের আকারে লিখুন। ভুয়া উত্তর দেওয়া হবে না।");
+                return;
+            }
+            dlg.dismiss();
+            showSolutionDialog("📍 স্থানাঙ্ক · Coordinate", sol, true);
+        });
+        dlg.show();
+    }
+    void numberTheoryDialog() {
+        LinearLayout page = toolPage("🔢 সংখ্যাতত্ত্ব ও ভিত্তি · Number theory & bases",
+            "উদাহরণ · Examples:\ngcd 48 36 · lcm 12 18\nprime factors 360 · is 97 prime\n255 to binary · 0b1010 to decimal · ff hex to decimal");
+        EditText input = toolInput("gcd 48 36", false);
+        page.addView(input);
+        Button go = btn("সমাধান · Solve", ACCENT, 0xFF1A1200, 16);
+        LinearLayout.LayoutParams gp = lp(-1, dp(54), 0); gp.topMargin = dp(12);
+        page.addView(go, gp);
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(scroll(page)).create();
+        go.setOnClickListener(v -> {
+            String text = input.getText().toString().trim();
+            if (text.isEmpty()) { toast("আগে লিখুন — উপরের উদাহরণের মতো।"); return; }
+            Solution sol = null;
+            try { sol = MathExtras.numberTheory(text, true); } catch (Throwable ignored) {}
+            if (sol == null) {
+                toast("এই লেখা বোঝা যায়নি — উদাহরণের আকারে লিখুন। ভুয়া উত্তর দেওয়া হবে না।");
+                return;
+            }
+            dlg.dismiss();
+            showSolutionDialog("🔢 সংখ্যাতত্ত্ব · Number theory", sol, true);
+        });
+        dlg.show();
+    }
+
+    // ================= CONVERT (unit converter) =================
+    EditText convInput;
+    TextView convResult, convFormula;
+    LinearLayout convGrid, convHistBox;
+    Button convFromBtn, convToBtn;
+
+    View convertScreen() {
+        convCat = prefs.getString("convCat", convCat);
+        convFromId = prefs.getString("convFrom", convFromId);
+        convToId = prefs.getString("convTo", convToId);
+        convValue = prefs.getString("convValue", convValue);
+        LinearLayout page = col();
+        page.setPadding(dp(16), dp(8), dp(16), dp(16));
+        page.addView(tv("একক রূপান্তর · Unit Converter", 18, INK, true));
+        page.addView(tv("lb → kg সহ scientific calculator-এর সব রূপান্তর, লিখতে লিখতেই উত্তর। All fx-991CW conversions and more — live as you type.", 13, MUTED, false));
+
+        // category chips (horizontal scroll, no sideways page overflow)
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout chips = row();
+        chips.setPadding(0, dp(12), 0, dp(4));
+        for (Units.Category c : Units.categories()) {
+            Button chip = btn(c.nameBn + " " + c.nameEn,
+                c.id.equals(convCat) ? ACCENT : CARD, c.id.equals(convCat) ? 0xFF1A1200 : INK, 13);
+            LinearLayout.LayoutParams cp = lp(-2, dp(44), 0); cp.rightMargin = dp(6);
+            chip.setOnClickListener(v -> {
+                convCat = c.id;
+                List<Units.Unit> us = Units.unitsIn(convCat);
+                if (us.size() >= 2) { convFromId = us.get(0).id; convToId = us.get(1).id; }
+                saveConvState();
+                showTab(2);
+            });
+            chips.addView(chip, cp);
+        }
+        hsv.addView(chips);
+        page.addView(hsv);
+
+        LinearLayout card = col();
+        card.setBackground(roundStroke(CARD, LINE, 18));
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams cardLp = lp(-1, -2, 0); cardLp.topMargin = dp(8);
+        convInput = new EditText(this);
+        convInput.setText(convValue);
+        convInput.setTextColor(INK); convInput.setTextSize(26);
+        convInput.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED);
+        convInput.setBackground(roundStroke(CARD2, LINE, 14));
+        convInput.setPadding(dp(14), dp(10), dp(14), dp(10));
+        convInput.setHint("মান · Value");
+        convInput.setHintTextColor(MUTED);
+        card.addView(convInput, lp(-1, dp(60), 0));
+
+        LinearLayout unitRow = row();
+        unitRow.setPadding(0, dp(10), 0, 0);
+        convFromBtn = btn("", CARD2, INK, 15);
+        convToBtn = btn("", CARD2, INK, 15);
+        Button swap = btn("⇄", ACCENT, 0xFF1A1200, 20);
+        convFromBtn.setOnClickListener(v -> unitPicker(true));
+        convToBtn.setOnClickListener(v -> unitPicker(false));
+        swap.setOnClickListener(v -> {
+            String t = convFromId; convFromId = convToId; convToId = t;
+            saveConvState(); updateConv();
+        });
+        LinearLayout.LayoutParams up1 = lp(0, dp(54), 1); up1.rightMargin = dp(6);
+        LinearLayout.LayoutParams up2 = lp(dp(56), dp(54), 0); up2.rightMargin = dp(6);
+        unitRow.addView(convFromBtn, up1);
+        unitRow.addView(swap, up2);
+        unitRow.addView(convToBtn, lp(0, dp(54), 1));
+        card.addView(unitRow);
+
+        convResult = tv("", 28, ACCENT2, true);
+        convResult.setGravity(Gravity.END);
+        convResult.setPadding(0, dp(14), 0, 0);
+        convResult.setTextIsSelectable(true);
+        card.addView(convResult);
+        convFormula = tv("", 13, MUTED, false);
+        convFormula.setGravity(Gravity.END);
+        card.addView(convFormula);
+
+        LinearLayout acts = row();
+        acts.setPadding(0, dp(12), 0, 0);
+        Button toCalc = btn("⌗ ক্যালকুলেটরে বসান", ACCENT, 0xFF1A1200, 14);
+        Button copyB = btn("কপি Copy", CARD2, INK, 14);
+        toCalc.setOnClickListener(v -> {
+            Double r = convCompute();
+            if (r == null) { toast("আগে সঠিক মান লিখুন।"); return; }
+            calcExpr += "(" + trimNum(r) + ")";
+            saveConvHistory();
+            showTab(1);
+            toast("ক্যালকুলেটরে বসানো হয়েছে ✓");
+        });
+        copyB.setOnClickListener(v -> {
+            Double r = convCompute();
+            if (r == null) { toast("আগে সঠিক মান লিখুন।"); return; }
+            Units.Unit to = Units.byId(convToId);
+            copyText(Expr.fmtNum(r) + " " + (to == null ? "" : to.symbol), "MathBolt conversion");
+            saveConvHistory();
+            toast("কপি হয়েছে ✓");
+        });
+        LinearLayout.LayoutParams ap1 = lp(0, dp(50), 1); ap1.rightMargin = dp(6);
+        acts.addView(toCalc, ap1);
+        acts.addView(copyB, lp(0, dp(50), 1));
+        card.addView(acts);
+        page.addView(card, cardLp);
+
+        TextView gridTitle = tv("\nসব এককে একসাথে · In every unit (চাপ দিলে ওই একক হবে)", 14, ACCENT, true);
+        page.addView(gridTitle);
+        convGrid = col();
+        page.addView(convGrid);
+
+        LinearLayout histHead = row();
+        histHead.setPadding(0, dp(16), 0, dp(4));
+        histHead.addView(tv("রূপান্তরের ইতিহাস · Conversion history", 14, ACCENT, true), lp(0, -2, 1));
+        TextView clearH = tv("মুছুন", 13, BAD, true);
+        clearH.setPadding(dp(10), dp(6), dp(4), dp(6));
+        clearH.setOnClickListener(v -> { prefs.edit().remove("convHistory").apply(); renderConvHistory(); });
+        histHead.addView(clearH);
+        page.addView(histHead);
+        convHistBox = col();
+        page.addView(convHistBox);
+
+        convInput.addTextChangedListener(new TextWatcher() {
+            public void afterTextChanged(Editable e) { convValue = e.toString(); saveConvState(); updateConv(); }
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+        });
+        updateConv();
+        renderConvHistory();
+        return scroll(page);
+    }
+    void saveConvState() {
+        prefs.edit().putString("convCat", convCat).putString("convFrom", convFromId)
+            .putString("convTo", convToId).putString("convValue", convValue).apply();
+    }
+    Double convCompute() {
+        try {
+            double v = Double.parseDouble(convValue.trim());
+            Units.Unit f = Units.byId(convFromId), t = Units.byId(convToId);
+            if (f == null || t == null) return null;
+            return Units.convert(v, f, t);
+        } catch (Exception e) { return null; }
+    }
+    void updateConv() {
+        if (convResult == null) return;
+        Units.Unit f = Units.byId(convFromId), t = Units.byId(convToId);
+        if (convFromBtn != null && f != null) convFromBtn.setText(f.symbol + " · " + f.nameBn);
+        if (convToBtn != null && t != null) convToBtn.setText(t.symbol + " · " + t.nameBn);
+        Double r = convCompute();
+        if (r == null || f == null || t == null) {
+            convResult.setText("…");
+            convFormula.setText("মান লিখুন · Type a value");
+        } else {
+            convResult.setText("= " + Expr.fmtNum(r) + " " + t.symbol);
+            double one = Units.convert(1, f, t);
+            convFormula.setText(convCat.equals("temperature") || convCat.equals("fuel")
+                ? f.symbol + " → " + t.symbol
+                : "1 " + f.symbol + " = " + Expr.fmtNum(one) + " " + t.symbol);
+        }
+        // live grid: value in every unit of the category
+        if (convGrid != null) {
+            convGrid.removeAllViews();
+            double v;
+            try { v = Double.parseDouble(convValue.trim()); } catch (Exception e) { v = Double.NaN; }
+            for (Units.Unit u : Units.unitsIn(convCat)) {
+                LinearLayout rrow = row();
+                rrow.setBackground(roundStroke(u.id.equals(convToId) ? CARD2 : CARD, LINE, 12));
+                rrow.setPadding(dp(14), dp(9), dp(14), dp(9));
+                rrow.addView(tv(u.symbol + "  " + u.nameBn + " · " + u.nameEn, 14, INK, u.id.equals(convToId)), lp(0, -2, 1));
+                String val = "…";
+                if (!Double.isNaN(v) && f != null) {
+                    try { val = Expr.fmtNum(Units.convert(v, f, u)); } catch (Exception ignored) {}
+                }
+                TextView vv = tv(val, 15, ACCENT2, true);
+                rrow.addView(vv);
+                LinearLayout.LayoutParams rp = lp(-1, -2, 0); rp.topMargin = dp(6);
+                rrow.setOnClickListener(x -> { convToId = u.id; saveConvState(); updateConv(); });
+                convGrid.addView(rrow, rp);
+            }
+        }
+    }
+    void unitPicker(boolean isFrom) {
+        LinearLayout list = col();
+        list.setPadding(dp(16), dp(10), dp(16), dp(16));
+        list.setBackgroundColor(BG);
+        list.addView(tv(isFrom ? "কোন একক থেকে · From" : "কোন এককে · To", 17, INK, true));
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(scroll(list)).create();
+        for (Units.Unit u : Units.unitsIn(convCat)) {
+            TextView item = tv(u.symbol + "   " + u.nameBn + " · " + u.nameEn, 16, INK, false);
+            item.setPadding(dp(12), dp(13), dp(12), dp(13));
+            item.setBackground(roundStroke(CARD, LINE, 12));
+            LinearLayout.LayoutParams ip = lp(-1, -2, 0); ip.topMargin = dp(8);
+            item.setOnClickListener(v -> {
+                if (isFrom) convFromId = u.id; else convToId = u.id;
+                saveConvState(); updateConv(); dlg.dismiss();
+            });
+            list.addView(item, ip);
+        }
+        dlg.show();
+    }
+    void saveConvHistory() {
+        Double r = convCompute();
+        Units.Unit f = Units.byId(convFromId), t = Units.byId(convToId);
+        if (r == null || f == null || t == null) return;
+        String entry = convValue.trim() + " " + f.symbol + " = " + Expr.fmtNum(r) + " " + t.symbol;
+        String raw = prefs.getString("convHistory", "");
+        List<String> items = new ArrayList<>();
+        items.add(entry);
+        for (String line : raw.split("\n")) if (!line.trim().isEmpty() && !line.equals(entry)) items.add(line);
+        while (items.size() > 50) items.remove(items.size() - 1);
+        prefs.edit().putString("convHistory", String.join("\n", items)).apply();
+        renderConvHistory();
+    }
+    void renderConvHistory() {
+        if (convHistBox == null) return;
+        convHistBox.removeAllViews();
+        String raw = prefs.getString("convHistory", "");
+        if (raw.trim().isEmpty()) {
+            convHistBox.addView(tv("এখনো কোনো রূপান্তর রাখা হয়নি।", 13, MUTED, false));
+            return;
+        }
+        for (String line : raw.split("\n")) {
+            if (line.trim().isEmpty()) continue;
+            TextView item = tv(line, 15, INK, false);
+            item.setPadding(dp(14), dp(10), dp(14), dp(10));
+            item.setBackground(roundStroke(CARD, LINE, 12));
+            LinearLayout.LayoutParams ip = lp(-1, -2, 0); ip.topMargin = dp(6);
+            final String entry = line;
+            item.setOnClickListener(v -> { copyText(entry, "MathBolt conversion"); toast("কপি হয়েছে ✓"); });
+            convHistBox.addView(item, ip);
+        }
+    }
+    void copyText(String text, String label) {
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        cm.setPrimaryClip(ClipData.newPlainText(label, text));
+    }
+
+    // ================= CONSTANTS / FORMULA PICKERS (from calculator) =================
+    void constantsDialog(boolean insertToCalc) {
+        LinearLayout page = col();
+        page.setPadding(dp(16), dp(12), dp(16), dp(16));
+        page.setBackgroundColor(BG);
+        page.addView(tv("ধ্রুবক · Constants (মান সংরক্ষিত)", 18, INK, true));
+        page.addView(tv("চাপ দিলে মান ক্যালকুলেটরে বসবে · Tap to insert · লম্বা চাপে কপি", 13, MUTED, false));
+        EditText search = new EditText(this);
+        search.setHint("খুঁজুন · Search (c, প্লাংক, Planck, π, Kw…)");
+        search.setHintTextColor(MUTED); search.setTextColor(INK); search.setTextSize(16);
+        search.setBackground(roundStroke(CARD, LINE, 14));
+        search.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams sep = lp(-1, dp(52), 0); sep.topMargin = dp(10); sep.bottomMargin = dp(6);
+        page.addView(search, sep);
+        LinearLayout list = col();
+        page.addView(list);
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(scroll(page)).create();
+        Runnable render = () -> {
+            list.removeAllViews();
+            String q = search.getText().toString().trim();
+            String lastCat = "";
+            for (Constants.Const c : Constants.search(q)) {
+                if (!c.category.equals(lastCat)) {
+                    lastCat = c.category;
+                    TextView ch = tv(c.category, 14, ACCENT, true);
+                    ch.setPadding(dp(2), dp(14), 0, dp(4));
+                    list.addView(ch);
+                }
+                LinearLayout card = col();
+                card.setBackground(roundStroke(CARD, LINE, 12));
+                card.setPadding(dp(14), dp(9), dp(14), dp(9));
+                card.addView(tv(c.symbol + "   " + c.nameBn + " · " + c.nameEn, 15, INK, true));
+                card.addView(tv(Expr.fmtNum(c.value) + (c.unit.isEmpty() ? "" : " " + c.unit)
+                    + (c.note.isEmpty() ? "" : "   (" + c.note + ")"), 13, MUTED, false));
+                LinearLayout.LayoutParams cp = lp(-1, -2, 0); cp.bottomMargin = dp(7);
+                card.setOnClickListener(v -> {
+                    if (insertToCalc) {
+                        calcExpr += c.insert;
+                        dlg.dismiss();
+                        if (tab == 1) refreshCalc(); else showTab(1);
+                        toast(c.symbol + " বসানো হয়েছে ✓");
+                    } else {
+                        copyText(String.valueOf(c.value), c.symbol);
+                        toast("কপি হয়েছে: " + c.symbol + " = " + Expr.fmtNum(c.value));
+                    }
+                });
+                card.setOnLongClickListener(v -> {
+                    copyText(String.valueOf(c.value), c.symbol);
+                    toast("কপি হয়েছে: " + c.symbol + " = " + Expr.fmtNum(c.value));
+                    return true;
+                });
+                list.addView(card, cp);
+            }
+            if (list.getChildCount() == 0) list.addView(tv("কিছু পাওয়া যায়নি।", 14, MUTED, false));
+        };
+        search.addTextChangedListener(new TextWatcher() {
+            public void afterTextChanged(Editable e) { render.run(); }
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+        });
+        render.run();
+        dlg.show();
+    }
+    void formulasDialog() {
+        LinearLayout page = col();
+        page.setPadding(dp(16), dp(12), dp(16), dp(16));
+        page.setBackgroundColor(BG);
+        page.addView(tv("সূত্র · Formulas", 18, INK, true));
+        page.addView(tv("চাপ দিলে উদাহরণ অঙ্ক সমাধান হবে · Tap to try a worked example", 13, MUTED, false));
+        EditText search = new EditText(this);
+        search.setHint("খুঁজুন · Search");
+        search.setHintTextColor(MUTED); search.setTextColor(INK); search.setTextSize(16);
+        search.setBackground(roundStroke(CARD, LINE, 14));
+        search.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams sep = lp(-1, dp(52), 0); sep.topMargin = dp(10); sep.bottomMargin = dp(6);
+        page.addView(search, sep);
+        LinearLayout list = col();
+        page.addView(list);
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(scroll(page)).create();
+        Runnable render = () -> {
+            list.removeAllViews();
+            String q = search.getText().toString().toLowerCase().trim();
+            int shown = 0;
+            for (Formulas.Item it : Formulas.all(true)) {
+                if (!q.isEmpty() && !(it.chapter + it.title + it.formula).toLowerCase().contains(q)) continue;
+                LinearLayout card = col();
+                card.setBackground(roundStroke(CARD, LINE, 12));
+                card.setPadding(dp(14), dp(9), dp(14), dp(9));
+                card.addView(tv(it.title, 15, INK, true));
+                card.addView(tv(it.formula, 13, MUTED, false));
+                LinearLayout.LayoutParams cp = lp(-1, -2, 0); cp.bottomMargin = dp(7);
+                card.setOnClickListener(v -> {
+                    dlg.dismiss();
+                    lastProblem = it.insert;
+                    showTab(0);
+                    problemInput.setText(it.insert);
+                    doSolve();
+                });
+                list.addView(card, cp);
+                if (++shown >= 200) break;
+            }
+            if (shown == 0) list.addView(tv("কিছু পাওয়া যায়নি।", 14, MUTED, false));
+        };
+        search.addTextChangedListener(new TextWatcher() {
+            public void afterTextChanged(Editable e) { render.run(); }
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+        });
+        render.run();
+        dlg.show();
+    }
+
+    // ================= GRAPH =================
+    List<GraphEngine.Curve> graphCurves;
+    TextView graphLegend, graphTrace;
+    static final int[] CURVE_COLORS = {0xFFFFB300, 0xFF2DD4BF, 0xFFF472B6, 0xFF60A5FA, 0xFFA3E635, 0xFFF87171};
+
+    View graphScreen() {
+        LinearLayout page = col();
+        page.setPadding(dp(16), dp(8), dp(16), dp(12));
+        page.addView(tv("লেখচিত্র · Graph", 18, INK, true));
+        page.addView(tv("function বা সমীকরণ দিন — y=x^2-4x+3 · x^2+y^2=25 · r=2cos(theta) · x=cos t, y=sin t · y>x^2 — একসাথে অনেকগুলো ; দিয়ে।",
+            13, MUTED, false));
+        LinearLayout r = row();
+        r.setPadding(0, dp(10), 0, dp(6));
+        graphInput = new EditText(this);
+        graphInput.setText(prefs.getString("graphFn", "y=x^2-4x+3"));
+        graphInput.setTextColor(INK); graphInput.setTextSize(16);
+        graphInput.setBackground(roundStroke(CARD, LINE, 14));
+        graphInput.setPadding(dp(14), dp(10), dp(14), dp(10));
+        graphInput.setSingleLine(true);
+        graphInput.setHint("y=sin x  ·  x^2/9+y^2/4=1  ·  y=x^2; y=x");
+        graphInput.setHintTextColor(MUTED);
+        Button draw = btn("আঁকুন Draw", ACCENT, 0xFF1A1200, 15);
+        LinearLayout.LayoutParams gp = lp(0, dp(52), 1); gp.rightMargin = dp(8);
+        r.addView(graphInput, gp);
+        r.addView(draw, lp(dp(120), dp(52), 0));
+        page.addView(r);
+
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout exRow = row();
+        String[] gex = {"y=x^2-4x+3", "y=a*x^2+b*x+c", "x^2+y^2=25", "x^2/9+y^2/4=1", "y=sin x", "y=x^2; y=x",
+            "r=2cos(theta)", "x=cos t, y=sin t", "y>x^2", "xy=4", "y=e^x; y=ln x"};
+        for (String ex : gex) {
+            Button c = btn(ex, CARD, MUTED, 12);
+            LinearLayout.LayoutParams cp = lp(-2, dp(40), 0); cp.rightMargin = dp(6);
+            c.setOnClickListener(v -> { graphInput.setText(ex); drawGraph(); });
+            exRow.addView(c, cp);
+        }
+        hsv.addView(exRow);
+        page.addView(hsv);
+        // GeoGebra-style parameter sliders (free): a/b/c/... in the input get a
+        // slider each; dragging redraws live with the value substituted.
+        sliderBox = col();
+        page.addView(sliderBox);
+
+        graphLegend = tv("", 13, INK, true);
+        graphLegend.setPadding(dp(2), dp(8), dp(2), dp(2));
+        page.addView(graphLegend);
+
+        graphView = new GraphView(this);
+        graphView.setBackground(roundStroke(CARD, LINE, 18));
+        page.addView(graphView, lp(-1, 0, 1));
+
+        graphTrace = tv("curve-এ চাপ দিলে (x, y) দেখাবে · লম্বা চাপে স্পর্শক (tangent) · দুই আঙুলে zoom, টেনে সরান", 12, MUTED, false);
+        graphTrace.setPadding(dp(4), dp(8), dp(4), 0);
+        page.addView(graphTrace);
+        graphInfo = tv("", 14, MUTED, false);
+        graphInfo.setPadding(dp(4), dp(6), dp(4), 0);
+        graphInfo.setTextIsSelectable(true);
+        page.addView(graphInfo);
+
+        LinearLayout acts = row();
+        acts.setPadding(0, dp(10), 0, 0);
+        Button fit = btn("⛶ Auto-fit", CARD2, INK, 14);
+        Button save = btn("💾 ছবি Save", CARD2, INK, 14);
+        Button share = btn("শেয়ার Share", CARD2, INK, 14);
+        fit.setOnClickListener(v -> { if (graphView != null) graphView.autoFit(); });
+        save.setOnClickListener(v -> saveGraphImage(false));
+        share.setOnClickListener(v -> saveGraphImage(true));
+        LinearLayout.LayoutParams a1 = lp(0, dp(48), 1); a1.rightMargin = dp(6);
+        LinearLayout.LayoutParams a2 = lp(0, dp(48), 1); a2.rightMargin = dp(6);
+        acts.addView(fit, a1); acts.addView(save, a2); acts.addView(share, lp(0, dp(48), 1));
+        page.addView(acts);
+
+        draw.setOnClickListener(v -> drawGraph());
+        drawGraph();
+        return page;
+    }
+    void drawGraph() { drawGraph(true); }
+    void drawGraph(boolean rebuildSliders) {
+        String fn = graphInput.getText().toString().trim();
+        prefs.edit().putString("graphFn", fn).apply();
+        if (rebuildSliders) buildSliders(fn);
+        String substituted = substituteParams(fn);
+        List<GraphEngine.Curve> curves = null;
+        try { curves = GraphEngine.parseGraphInput(substituted); } catch (Throwable ignored) {}
+        if (curves == null || curves.isEmpty()) {
+            graphCurves = null;
+            graphView.setCurves(null, !rebuildSliders);
+            graphLegend.setText("");
+            graphInfo.setText("এই আকারের লেখচিত্র আঁকা গেল না — ভুয়া ছবি দেওয়া হবে না। এভাবে লিখুন: y=x^2-4x+3 · x^2+y^2=25 · x^2/9+y^2/4=1 · r=2cos(theta) · x=cos t, y=sin t · y>x^2");
+            return;
+        }
+        graphCurves = curves;
+        graphView.setCurves(curves, !rebuildSliders);
+        StringBuilder legend = new StringBuilder();
+        String[] dots = {"🟠", "🩵", "🩷", "🔵", "🟢", "🔴"};
+        for (int i = 0; i < curves.size(); i++) {
+            if (i > 0) legend.append("   ");
+            legend.append(dots[i % dots.length]).append(" ").append(curves.get(i).text);
+        }
+        if (!paramVals.isEmpty()) {
+            legend.append("   ·   ");
+            boolean firstP = true;
+            for (java.util.Map.Entry<Character, Double> en : paramVals.entrySet()) {
+                if (!firstP) legend.append(", ");
+                firstP = false;
+                legend.append(en.getKey()).append("=").append(Expr.fmtNum(en.getValue()));
+            }
+        }
+        graphLegend.setText(legend.toString());
+        try { graphInfo.setText(GraphEngine.describe(curves, true)); }
+        catch (Throwable t) { graphInfo.setText(""); }
+        if (rebuildSliders) hideKeyboard();
+    }
+    static final String GRAPH_FUNCS =
+        "asin|acos|atan|sinh|cosh|tanh|sin|cos|tan|sqrt|ln|log|abs|exp|theta|pi";
+    /** Parameter letters: single letters other than x,y,t,r,e,i and function names. */
+    List<Character> detectParams(String fn) {
+        String cleaned = fn.toLowerCase().replaceAll("\\b(" + GRAPH_FUNCS + ")\\b", " ");
+        List<Character> out = new ArrayList<>();
+        for (char c : cleaned.toCharArray()) {
+            if (c >= 'a' && c <= 'z' && "xyt rei".indexOf(c) < 0 && !out.contains(c)) out.add(c);
+        }
+        return out;
+    }
+    void buildSliders(String fn) {
+        if (sliderBox == null) return;
+        List<Character> params = detectParams(fn);
+        java.util.Map<Character, Double> next = new java.util.LinkedHashMap<>();
+        for (char c : params) {
+            Double cur = paramVals.get(c);
+            if (cur == null) cur = (double) prefs.getFloat("graphParam_" + c, 1f);
+            next.put(c, Math.max(-5, Math.min(5, cur)));
+        }
+        paramVals = next;
+        sliderBox.removeAllViews();
+        if (params.isEmpty()) return;
+        TextView head = tv("স্লাইডার · Sliders — টেনে মান বদলান, লেখচিত্র সঙ্গে সঙ্গে বদলাবে",
+            13, ACCENT, true);
+        head.setPadding(dp(2), dp(8), 0, dp(2));
+        sliderBox.addView(head);
+        for (char c : params) {
+            LinearLayout r = row();
+            r.setBackground(roundStroke(CARD, LINE, 12));
+            r.setPadding(dp(14), dp(4), dp(14), dp(4));
+            TextView label = tv(c + " = " + Expr.fmtNum(paramVals.get(c)), 15, INK, true);
+            label.setMinWidth(dp(86));
+            SeekBar bar = new SeekBar(this);
+            bar.setMax(100); // -5..5 step 0.1
+            bar.setProgress((int) Math.round((paramVals.get(c) + 5) * 10));
+            bar.setMinimumHeight(dp(48));
+            final char pc = c;
+            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                    double v = -5 + progress / 10.0;
+                    paramVals.put(pc, v);
+                    label.setText(pc + " = " + Expr.fmtNum(v));
+                    if (fromUser) drawGraph(false);
+                }
+                public void onStartTrackingTouch(SeekBar sb) { keyFeedback(); }
+                public void onStopTrackingTouch(SeekBar sb) {
+                    prefs.edit().putFloat("graphParam_" + pc,
+                        (float) (double) paramVals.get(pc)).apply();
+                }
+            });
+            r.addView(label);
+            r.addView(bar, lp(0, dp(48), 1));
+            LinearLayout.LayoutParams rp = lp(-1, -2, 0); rp.topMargin = dp(6);
+            sliderBox.addView(r, rp);
+        }
+    }
+    /** Substitute "(value)" for each parameter letter, never inside function names. */
+    String substituteParams(String fn) {
+        if (paramVals.isEmpty()) return fn;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("\\b(" + GRAPH_FUNCS + ")\\b", java.util.regex.Pattern.CASE_INSENSITIVE)
+            .matcher(fn);
+        StringBuilder out = new StringBuilder();
+        int last = 0;
+        while (m.find()) {
+            out.append(substituteSegment(fn.substring(last, m.start())));
+            out.append(m.group());
+            last = m.end();
+        }
+        out.append(substituteSegment(fn.substring(last)));
+        return out.toString();
+    }
+    String substituteSegment(String seg) {
+        StringBuilder b = new StringBuilder();
+        for (char c : seg.toCharArray()) {
+            Double v = paramVals.get(Character.toLowerCase(c));
+            if (v != null && Character.isLetter(c)) b.append("(").append(v).append(")");
+            else b.append(c);
+        }
+        return b.toString();
+    }
+    void saveGraphImage(boolean share) {
+        if (graphView == null || graphCurves == null) { toast("আগে লেখচিত্র আঁকুন।"); return; }
+        try {
+            int w = graphView.getWidth(), h = graphView.getHeight();
+            if (w <= 0 || h <= 0) { toast("লেখচিত্র এখনো তৈরি হয়নি।"); return; }
+            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(bmp);
+            cv.drawColor(BG);
+            graphView.draw(cv);
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.TITLE, "MathBolt graph " + graphInput.getText().toString());
+            values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+            Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) { toast("ছবি রাখা গেল না।"); return; }
+            OutputStream os = getContentResolver().openOutputStream(uri);
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, os);
+            os.close();
+            if (share) {
+                Intent i = new Intent(Intent.ACTION_SEND);
+                i.setType("image/png");
+                i.putExtra(Intent.EXTRA_STREAM, uri);
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(i, "লেখচিত্র শেয়ার করুন"));
+            } else toast("ছবি গ্যালারিতে রাখা হয়েছে ✓");
+        } catch (Exception e) {
+            toast("ছবি রাখা গেল না: " + e.getMessage());
+        }
+    }
+
+    public class GraphView extends View {
+        List<GraphEngine.Curve> curves;
+        double cx = 0, cy = 0, scale = 40; // px per unit
+        float lastX, lastY, lastDist, downX, downY;
+        long downTime;
+        GraphEngine.Pt tracePt;
+        double[] tangent; // {x0,y0,slope} or null
+        Paint axis = new Paint(), grid = new Paint(), curvePaint = new Paint(),
+              dot = new Paint(), text = new Paint(), shade = new Paint();
+        public GraphView(Context c) {
+            super(c);
+            axis.setColor(MUTED); axis.setStrokeWidth(2);
+            grid.setColor(LINE); grid.setStrokeWidth(1);
+            curvePaint.setStrokeWidth(4); curvePaint.setStyle(Paint.Style.STROKE);
+            curvePaint.setAntiAlias(true);
+            dot.setColor(ACCENT2);
+            text.setColor(MUTED); text.setTextSize(dp(11));
+            shade.setStyle(Paint.Style.FILL);
+        }
+        void setCurves(List<GraphEngine.Curve> cs) { setCurves(cs, false); }
+        void setCurves(List<GraphEngine.Curve> cs, boolean keepWindow) {
+            boolean had = curves != null && !curves.isEmpty();
+            curves = cs; tracePt = null; tangent = null;
+            if (!(keepWindow && had)) autoFit();
+            invalidate();
+        }
+        void autoFit() {
+            if (curves == null || curves.isEmpty()) { cx = 0; cy = 0; scale = dp(40); invalidate(); return; }
+            try {
+                double[] win = GraphEngine.autoWindow(curves);
+                cx = (win[0] + win[1]) / 2; cy = (win[2] + win[3]) / 2;
+                int w = getWidth() > 0 ? getWidth() : dp(360);
+                int h = getHeight() > 0 ? getHeight() : dp(360);
+                double sx = w / Math.max(1e-9, win[1] - win[0]);
+                double sy = h / Math.max(1e-9, win[3] - win[2]);
+                scale = Math.max(2, Math.min(sx, sy));
+            } catch (Throwable t) { cx = 0; cy = 0; scale = dp(40); }
+            invalidate();
+        }
+        float px(double x) { return (float) (getWidth() / 2.0 + (x - cx) * scale); }
+        float py(double y) { return (float) (getHeight() / 2.0 - (y - cy) * scale); }
+        double ux(float pxv) { return cx + (pxv - getWidth() / 2.0) / scale; }
+        double uy(float pyv) { return cy - (pyv - getHeight() / 2.0) / scale; }
+        @Override protected void onDraw(Canvas cv) {
+            super.onDraw(cv);
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            double xMin = ux(0), xMax = ux(w), yMin = uy(h), yMax = uy(0);
+            double step = niceStep(60 / scale);
+            for (double gx = Math.floor(xMin / step) * step; gx <= xMax; gx += step) {
+                float p = px(gx);
+                cv.drawLine(p, 0, p, h, Math.abs(gx) < 1e-9 ? axis : grid);
+                if (Math.abs(gx) > 1e-9) cv.drawText(Expr.fmtNum(gx).split(" ")[0], p + 3, py(0) + dp(14), text);
+            }
+            for (double gy = Math.floor(yMin / step) * step; gy <= yMax; gy += step) {
+                float p = py(gy);
+                cv.drawLine(0, p, w, p, Math.abs(gy) < 1e-9 ? axis : grid);
+                if (Math.abs(gy) > 1e-9) cv.drawText(Expr.fmtNum(gy).split(" ")[0], px(0) + dp(4), p - 3, text);
+            }
+            if (curves == null) return;
+            for (int i = 0; i < curves.size(); i++) {
+                GraphEngine.Curve c = curves.get(i);
+                int color = CURVE_COLORS[i % CURVE_COLORS.length];
+                curvePaint.setColor(color);
+                try {
+                    switch (c.kind) {
+                        case EXPLICIT: {
+                            Path path = new Path(); boolean started = false;
+                            for (GraphEngine.Pt pt : GraphEngine.sampleExplicit(c, xMin, xMax, Math.max(200, w / 2))) {
+                                if (!Double.isFinite(pt.y) || pt.y < yMin - (yMax - yMin) || pt.y > yMax + (yMax - yMin)) { started = false; continue; }
+                                if (!started) { path.moveTo(px(pt.x), py(pt.y)); started = true; }
+                                else path.lineTo(px(pt.x), py(pt.y));
+                            }
+                            cv.drawPath(path, curvePaint);
+                            break;
+                        }
+                        case POLAR: drawPolyline(cv, GraphEngine.samplePolar(c, 720), true); break;
+                        case PARAMETRIC: drawPolyline(cv, GraphEngine.sampleParametric(c, 720), false); break;
+                        case IMPLICIT: {
+                            List<GraphEngine.Pt> segs = GraphEngine.implicitSegments(c, xMin, xMax, yMin, yMax, 140, 140);
+                            for (int k = 0; k + 1 < segs.size(); k += 2)
+                                cv.drawLine(px(segs.get(k).x), py(segs.get(k).y),
+                                            px(segs.get(k + 1).x), py(segs.get(k + 1).y), curvePaint);
+                            break;
+                        }
+                        case INEQUALITY: {
+                            shade.setColor((color & 0x00FFFFFF) | 0x33000000);
+                            int nx = 70, ny = 70;
+                            float cw = (float) ((xMax - xMin) / nx * scale), ch = (float) ((yMax - yMin) / ny * scale);
+                            for (GraphEngine.Pt pt : GraphEngine.inequalityInside(c, xMin, xMax, yMin, yMax, nx, ny))
+                                cv.drawRect(px(pt.x) - cw / 2, py(pt.y) - ch / 2, px(pt.x) + cw / 2, py(pt.y) + ch / 2, shade);
+                            // boundary
+                            List<GraphEngine.Pt> segs = GraphEngine.implicitSegments(c, xMin, xMax, yMin, yMax, 140, 140);
+                            for (int k = 0; k + 1 < segs.size(); k += 2)
+                                cv.drawLine(px(segs.get(k).x), py(segs.get(k).y),
+                                            px(segs.get(k + 1).x), py(segs.get(k + 1).y), curvePaint);
+                            break;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+            // markers: roots, extrema, intersections
+            Paint marker = new Paint(); marker.setColor(ACCENT2); marker.setAntiAlias(true);
+            Paint mText = new Paint(text); mText.setColor(INK);
+            try {
+                for (GraphEngine.Curve c : curves) {
+                    for (GraphEngine.Pt pt : GraphEngine.roots(c)) mark(cv, pt, marker, mText);
+                    for (GraphEngine.Pt pt : GraphEngine.extrema(c)) mark(cv, pt, marker, mText);
+                }
+                for (int i = 0; i < curves.size(); i++)
+                    for (int j = i + 1; j < curves.size(); j++)
+                        for (GraphEngine.Pt pt : GraphEngine.intersections(curves.get(i), curves.get(j)))
+                            mark(cv, pt, marker, mText);
+            } catch (Throwable ignored) {}
+            if (tangent != null) {
+                Paint tp = new Paint(curvePaint); tp.setColor(BAD); tp.setStrokeWidth(3);
+                double x0 = tangent[0], y0 = tangent[1], m = tangent[2];
+                cv.drawLine(px(xMin), py(y0 + m * (xMin - x0)), px(xMax), py(y0 + m * (xMax - x0)), tp);
+            }
+            if (tracePt != null) {
+                Paint tp = new Paint(); tp.setColor(BAD); tp.setAntiAlias(true);
+                cv.drawCircle(px(tracePt.x), py(tracePt.y), dp(6), tp);
+                String label = "(" + Expr.fmtNum(tracePt.x) + ", " + Expr.fmtNum(tracePt.y) + ")";
+                cv.drawText(label, px(tracePt.x) + dp(9), py(tracePt.y) - dp(9), mText);
+            }
+        }
+        void mark(Canvas cv, GraphEngine.Pt pt, Paint marker, Paint mText) {
+            if (!Double.isFinite(pt.x) || !Double.isFinite(pt.y)) return;
+            float pxx = px(pt.x), pyy = py(pt.y);
+            if (pxx < -20 || pxx > getWidth() + 20 || pyy < -20 || pyy > getHeight() + 20) return;
+            cv.drawCircle(pxx, pyy, dp(5), marker);
+            cv.drawText("(" + Expr.fmtNum(pt.x).split(" ")[0] + "," + Expr.fmtNum(pt.y).split(" ")[0] + ")",
+                pxx + dp(7), pyy - dp(7), mText);
+        }
+        void drawPolyline(Canvas cv, List<GraphEngine.Pt> pts, boolean close) {
+            Path path = new Path(); boolean started = false;
+            for (GraphEngine.Pt pt : pts) {
+                if (!Double.isFinite(pt.x) || !Double.isFinite(pt.y)) { started = false; continue; }
+                if (!started) { path.moveTo(px(pt.x), py(pt.y)); started = true; }
+                else path.lineTo(px(pt.x), py(pt.y));
+            }
+            if (close && started) path.close();
+            cv.drawPath(path, curvePaint);
+        }
+        double niceStep(double raw) {
+            double[] steps = {0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500};
+            for (double s : steps) if (raw <= s) return s;
+            return 1000;
+        }
+        void traceAt(float fx, float fy, boolean wantTangent) {
+            if (curves == null || curves.isEmpty()) return;
+            double tx = ux(fx), ty = uy(fy);
+            GraphEngine.Pt best = null; GraphEngine.Curve bestCurve = null; double bestD = 1e18;
+            double xMin = ux(0), xMax = ux(getWidth()), yMin = uy(getHeight()), yMax = uy(0);
+            for (GraphEngine.Curve c : curves) {
+                List<GraphEngine.Pt> pts;
+                try {
+                    switch (c.kind) {
+                        case EXPLICIT: pts = GraphEngine.sampleExplicit(c, xMin, xMax, 400); break;
+                        case POLAR: pts = GraphEngine.samplePolar(c, 720); break;
+                        case PARAMETRIC: pts = GraphEngine.sampleParametric(c, 720); break;
+                        default: pts = GraphEngine.implicitSegments(c, xMin, xMax, yMin, yMax, 100, 100); break;
+                    }
+                } catch (Throwable t) { continue; }
+                for (GraphEngine.Pt pt : pts) {
+                    if (!Double.isFinite(pt.x) || !Double.isFinite(pt.y)) continue;
+                    double d = (pt.x - tx) * (pt.x - tx) + (pt.y - ty) * (pt.y - ty);
+                    if (d < bestD) { bestD = d; best = pt; bestCurve = c; }
+                }
+            }
+            if (best == null) return;
+            tracePt = best;
+            String msg = "বিন্দু (" + Expr.fmtNum(best.x) + ", " + Expr.fmtNum(best.y) + ")  ·  " + bestCurve.text;
+            tangent = null;
+            if (wantTangent && bestCurve.kind == GraphEngine.Kind.EXPLICIT) {
+                try {
+                    double h = 1e-5;
+                    List<GraphEngine.Pt> a = GraphEngine.sampleExplicit(bestCurve, best.x - h, best.x - h, 1);
+                    List<GraphEngine.Pt> b = GraphEngine.sampleExplicit(bestCurve, best.x + h, best.x + h, 1);
+                    if (!a.isEmpty() && !b.isEmpty()) {
+                        double m = (b.get(0).y - a.get(0).y) / (2 * h);
+                        tangent = new double[]{best.x, best.y, m};
+                        msg += "\nস্পর্শক: ঢাল dy/dx = " + Expr.fmtNum(m)
+                            + " · সমীকরণ y − (" + Expr.fmtNum(best.y) + ") = " + Expr.fmtNum(m)
+                            + "(x − (" + Expr.fmtNum(best.x) + "))";
+                    }
+                } catch (Throwable ignored) {}
+            } else if (wantTangent) {
+                msg += "\nস্পর্শক শুধু y=f(x) আকারে দেওয়া হয়।";
+            }
+            if (graphTrace != null) graphTrace.setText(msg);
+            invalidate();
+        }
+        @Override public boolean onTouchEvent(MotionEvent ev) {
+            if (ev.getPointerCount() == 2) {
+                float dx = ev.getX(0) - ev.getX(1), dy = ev.getY(0) - ev.getY(1);
+                float dist = (float) Math.hypot(dx, dy);
+                if (ev.getActionMasked() == MotionEvent.ACTION_MOVE && lastDist > 0) {
+                    scale = Math.max(2, Math.min(5000, scale * dist / lastDist));
+                    invalidate();
+                }
+                lastDist = dist;
+                return true;
+            }
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    lastX = downX = ev.getX(); lastY = downY = ev.getY();
+                    lastDist = 0; downTime = System.currentTimeMillis();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (Math.hypot(ev.getX() - downX, ev.getY() - downY) > dp(8)) {
+                        cx -= (ev.getX() - lastX) / scale;
+                        cy += (ev.getY() - lastY) / scale;
+                        invalidate();
+                    }
+                    lastX = ev.getX(); lastY = ev.getY();
+                    return true;
+                case MotionEvent.ACTION_UP: {
+                    boolean tap = Math.hypot(ev.getX() - downX, ev.getY() - downY) <= dp(8);
+                    boolean longPress = System.currentTimeMillis() - downTime > 550;
+                    if (tap) traceAt(ev.getX(), ev.getY(), longPress);
+                    return true;
+                }
+            }
+            return super.onTouchEvent(ev);
+        }
+    }
+
+    // ================= FORMULAS =================
+    View formulasScreen() {
+        LinearLayout page = col();
+        page.setPadding(dp(16), dp(8), dp(16), dp(16));
+        page.addView(tv("সূত্র ও ধ্রুবক · Formula & Constants Library", 18, INK, true));
+        page.addView(tv(Formulas.all(true).size() + "টি সূত্র · " + Constants.all().size()
+            + "টি ধ্রুবকের মান — সব অফলাইনে সংরক্ষিত। সূত্রে চাপ দিলে উদাহরণ সমাধান হবে, ধ্রুবকে চাপ দিলে মান ক্যালকুলেটরে বসবে।", 13, MUTED, false));
+        LinearLayout libChips = row();
+        libChips.setPadding(0, dp(12), 0, 0);
+        Button fChip = btn("Σ সূত্র Formulas", libMode.equals("formulas") ? ACCENT : CARD,
+            libMode.equals("formulas") ? 0xFF1A1200 : INK, 14);
+        Button cChip = btn("ধ্রুবক Constants", libMode.equals("constants") ? ACCENT : CARD,
+            libMode.equals("constants") ? 0xFF1A1200 : INK, 14);
+        fChip.setOnClickListener(v -> { libMode = "formulas"; showTab(4); });
+        cChip.setOnClickListener(v -> { libMode = "constants"; showTab(4); });
+        LinearLayout.LayoutParams lc1 = lp(0, dp(48), 1); lc1.rightMargin = dp(6);
+        libChips.addView(fChip, lc1);
+        libChips.addView(cChip, lp(0, dp(48), 1));
+        page.addView(libChips);
+        EditText search = new EditText(this);
+        search.setHint("খুঁজুন · Search (যেমন: pH, projectile, যোগজ, circle)");
+        search.setHintTextColor(MUTED); search.setTextColor(INK); search.setTextSize(16);
+        search.setBackground(roundStroke(CARD, LINE, 14));
+        search.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams sep = lp(-1, dp(52), 0); sep.topMargin = dp(10); sep.bottomMargin = dp(8);
+        page.addView(search, sep);
+        LinearLayout list = col();
+        page.addView(list);
+        Runnable render = () -> {
+            list.removeAllViews();
+            String q = search.getText().toString().toLowerCase().trim();
+            if (libMode.equals("constants")) {
+                String lastCat = "";
+                int shownC = 0;
+                for (Constants.Const c : Constants.search(search.getText().toString().trim())) {
+                    if (!c.category.equals(lastCat)) {
+                        lastCat = c.category;
+                        TextView ch = tv(c.category, 15, ACCENT, true);
+                        ch.setPadding(dp(2), dp(14), 0, dp(6));
+                        list.addView(ch);
+                    }
+                    LinearLayout card = col();
+                    card.setBackground(roundStroke(CARD, LINE, 14));
+                    card.setPadding(dp(14), dp(10), dp(14), dp(10));
+                    card.addView(tv(c.symbol + "   " + c.nameBn + " · " + c.nameEn, 15, INK, true));
+                    TextView f = tv(Expr.fmtNum(c.value) + (c.unit.isEmpty() ? "" : " " + c.unit)
+                        + (c.note.isEmpty() ? "" : "   (" + c.note + ")"), 14, MUTED, false);
+                    f.setPadding(0, dp(3), 0, 0);
+                    card.addView(f);
+                    LinearLayout.LayoutParams cp = lp(-1, -2, 0); cp.bottomMargin = dp(8);
+                    card.setOnClickListener(v -> {
+                        calcExpr += c.insert;
+                        showTab(1);
+                        toast(c.symbol + " ক্যালকুলেটরে বসানো হয়েছে ✓");
+                    });
+                    card.setOnLongClickListener(v -> {
+                        copyText(String.valueOf(c.value), c.symbol);
+                        toast("কপি হয়েছে: " + c.symbol + " = " + Expr.fmtNum(c.value));
+                        return true;
+                    });
+                    list.addView(card, cp);
+                    shownC++;
+                }
+                if (shownC == 0) list.addView(tv("কিছু পাওয়া যায়নি। অন্য শব্দে খুঁজুন।", 14, MUTED, false));
+                return;
+            }
+            java.util.Set<String> favs = new java.util.HashSet<>(
+                prefs.getStringSet("favFormulas", new java.util.HashSet<>()));
+            List<Formulas.Item> filtered = new ArrayList<>();
+            for (Formulas.Item it : Formulas.all(true)) {
+                if (!q.isEmpty() && !(it.chapter + it.title + it.formula + it.vars).toLowerCase().contains(q)) continue;
+                filtered.add(it);
+            }
+            // pinned favorites first, then the rest grouped by chapter
+            List<Formulas.Item> ordered = new ArrayList<>();
+            for (Formulas.Item it : filtered) if (favs.contains(it.title)) ordered.add(it);
+            int favCount = ordered.size();
+            for (Formulas.Item it : filtered) if (!favs.contains(it.title)) ordered.add(it);
+            String lastChapter = "";
+            int shown = 0;
+            for (Formulas.Item it : ordered) {
+                boolean isFav = favs.contains(it.title);
+                String head = isFav ? "★ প্রিয় · Pinned" : it.chapter;
+                if (!head.equals(lastChapter)) {
+                    lastChapter = head;
+                    TextView ch = tv(head, 15, ACCENT, true);
+                    ch.setPadding(dp(2), dp(14), 0, dp(6));
+                    list.addView(ch);
+                }
+                LinearLayout card = col();
+                card.setBackground(roundStroke(CARD, LINE, 14));
+                card.setPadding(dp(14), dp(10), dp(14), dp(10));
+                LinearLayout titleRow = row();
+                titleRow.addView(tv(it.title, 15, INK, true), lp(0, -2, 1));
+                TextView star = tv(isFav ? "★" : "☆", 20, ACCENT, true);
+                star.setPadding(dp(12), dp(2), dp(2), dp(2));
+                star.setOnClickListener(v -> {
+                    java.util.Set<String> cur = new java.util.HashSet<>(
+                        prefs.getStringSet("favFormulas", new java.util.HashSet<>()));
+                    if (cur.contains(it.title)) cur.remove(it.title); else cur.add(it.title);
+                    prefs.edit().putStringSet("favFormulas", cur).apply();
+                    showTab(4);
+                });
+                titleRow.addView(star);
+                card.addView(titleRow);
+                TextView f = tv(it.formula, 15, MUTED, false);
+                f.setPadding(0, dp(3), 0, 0);
+                card.addView(f);
+                if (it.vars != null && !it.vars.isEmpty()) {
+                    TextView vars = tv(it.vars, 13, MUTED, false);
+                    vars.setPadding(0, dp(4), 0, 0);
+                    card.addView(vars);
+                }
+                LinearLayout.LayoutParams cp = lp(-1, -2, 0); cp.bottomMargin = dp(8);
+                card.setOnClickListener(v -> {
+                    lastProblem = it.insert;
+                    showTab(0);
+                    problemInput.setText(it.insert);
+                    doSolve();
+                });
+                list.addView(card, cp);
+                if (++shown >= 500) break;
+            }
+            if (shown == 0) list.addView(tv("কিছু পাওয়া যায়নি। অন্য শব্দে খুঁজুন।", 14, MUTED, false));
+        };
+        search.addTextChangedListener(new TextWatcher() {
+            public void afterTextChanged(Editable e) { render.run(); }
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+        });
+        render.run();
+        return scroll(page);
+    }
+
+    // ================= HISTORY =================
+    View historyScreen() {
+        LinearLayout page = col();
+        page.setPadding(dp(16), dp(8), dp(16), dp(16));
+        LinearLayout head = row();
+        head.addView(tv("ইতিহাস · History", 18, INK, true), lp(0, -2, 1));
+        Button clear = btn("সব মুছুন", CARD2, BAD, 13);
+        clear.setOnClickListener(v -> { history.clear(); persistHistory(); showTab(5); });
+        head.addView(clear);
+        page.addView(head);
+        page.addView(tv("★ প্রিয়গুলো উপরে থাকে। চাপ দিলে আবার সমাধান হবে।", 13, MUTED, false));
+        if (history.isEmpty())
+            page.addView(tv("\nএখনো কোনো অঙ্ক করা হয়নি। সমাধান ট্যাবে প্রথম অঙ্কটি দিন ⚡", 15, MUTED, false));
+        List<String[]> sorted = new ArrayList<>(history);
+        sorted.sort((a, b) -> b[3].compareTo(a[3]));
+        for (String[] h : sorted) {
+            LinearLayout card = col();
+            card.setBackground(roundStroke(CARD, LINE, 14));
+            card.setPadding(dp(14), dp(10), dp(14), dp(10));
+            LinearLayout r = row();
+            r.addView(tv(("1".equals(h[3]) ? "★ " : "") + h[0], 15, INK, true), lp(0, -2, 1));
+            TextView del = tv("✕", 16, BAD, true);
+            del.setPadding(dp(10), dp(4), dp(4), dp(4));
+            del.setOnClickListener(v -> { history.remove(h); persistHistory(); showTab(5); });
+            r.addView(del);
+            card.addView(r);
+            card.addView(tv("= " + h[1], 15, ACCENT2, false));
+            LinearLayout.LayoutParams cp = lp(-1, -2, 0); cp.topMargin = dp(8);
+            card.setOnClickListener(v -> {
+                lastProblem = h[0].replaceAll(" =$", "");
+                showTab(0);
+                problemInput.setText(lastProblem);
+                doSolve();
+            });
+            page.addView(card, cp);
+        }
+        return scroll(page);
+    }
+    void saveHistory(String problem, Solution s) {
+        if (s.answer.isEmpty()) return;
+        history.removeIf(h -> h[0].equals(problem));
+        history.add(0, new String[]{problem, s.answer, s.status.name(), "0", String.valueOf(System.currentTimeMillis())});
+        while (history.size() > 200) history.remove(history.size() - 1);
+        persistHistory();
+    }
+    void markFavorite(String problem) {
+        for (String[] h : history) if (h[0].equals(problem)) h[3] = "1";
+        persistHistory();
+    }
+    void persistHistory() {
+        StringBuilder b = new StringBuilder();
+        for (String[] h : history) {
+            for (int i = 0; i < h.length; i++) {
+                if (i > 0) b.append('\u0001');
+                b.append(h[i].replace("\u0001", " ").replace("\n", " "));
+            }
+            b.append('\n');
+        }
+        prefs.edit().putString("history", b.toString()).apply();
+    }
+    void loadHistory() {
+        history.clear();
+        String raw = prefs.getString("history", "");
+        for (String line : raw.split("\n")) {
+            if (line.trim().isEmpty()) continue;
+            String[] p = line.split("\u0001");
+            if (p.length >= 5) history.add(p);
+        }
+    }
+
+    // ================= VOICE (offline-first) =================
+    void startVoice() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
+            return;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            toast("এই ফোনে ভয়েস রিকগনিশন নেই। লিখে বা ছবি তুলে অঙ্ক দিন।");
+            return;
+        }
+        listenWithLanguage("bn-BD", true);
+    }
+    void listenWithLanguage(String lang, boolean firstTry) {
+        try {
+            if (recognizer != null) recognizer.destroy();
+            boolean onDevice = false;
+            if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+                recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
+                onDevice = true;
+            } else {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            }
+            final boolean od = onDevice;
+            Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang);
+            i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+            i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+            i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+            recognizer.setRecognitionListener(new RecognitionListener() {
+                public void onReadyForSpeech(Bundle p) {
+                    toast("🎤 বলুন… (" + (lang.startsWith("bn") ? "বাংলা" : "English") + (od ? ", অফলাইন" : "") + ") যেমন: \"x স্কয়ার বিয়োগ পাঁচ x যোগ ছয় সমান শূন্য সমাধান\"");
+                }
+                public void onResults(Bundle results) {
+                    ArrayList<String> list = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (list != null && !list.isEmpty()) {
+                        String cleaned = Solver.cleanSpoken(list.get(0));
+                        problemInput.setText(cleaned);
+                        toast("শুনেছি: " + list.get(0) + "\nঠিক আছে কিনা দেখে সমাধান চাপুন।");
+                    } else toast("কিছু শোনা যায়নি। আবার বলুন।");
+                }
+                public void onPartialResults(Bundle p) {
+                    ArrayList<String> list = p.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (list != null && !list.isEmpty()) problemInput.setText(Solver.cleanSpoken(list.get(0)));
+                }
+                public void onError(int error) {
+                    if ((error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                            || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) && firstTry) {
+                        showVoicePackHelp();
+                        listenWithLanguage("en-US", false);
+                    } else if (error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
+                        toast("ভয়েসের জন্য অফলাইন ভাষা-প্যাক এই ফোনে নেই, আর নেটওয়ার্কও নেই। অনলাইন হলে একবার বাংলা অফলাইন প্যাক ডাউনলোড করে নিন (Settings → Voice input), তারপর অফলাইনেই চলবে।");
+                    } else if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        toast("কিছু বোঝা যায়নি। আবার স্পষ্ট করে বলুন।");
+                    } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                        toast("মাইক্রোফোনের অনুমতি লাগবে।");
+                    } else {
+                        toast("ভয়েস কাজ করেনি (error " + error + ")। লিখে বা ছবি তুলে দিন।");
+                    }
+                }
+                public void onBeginningOfSpeech() {}
+                public void onRmsChanged(float r) {}
+                public void onBufferReceived(byte[] b) {}
+                public void onEndOfSpeech() {}
+                public void onEvent(int t, Bundle p) {}
+            });
+            recognizer.startListening(i);
+        } catch (Exception e) {
+            toast("ভয়েস চালু করা গেল না। লিখে বা ছবি তুলে অঙ্ক দিন।");
+        }
+    }
+    void showVoicePackHelp() {
+        String msg = "এই ফোনে বাংলা অফলাইন ভয়েস প্যাক এখনো নেই, তাই আপাতত English-এ শোনা হচ্ছে।\n\n"
+            + "অফলাইনে বাংলায় বলতে চাইলে একবার অনলাইন হয়ে ডাউনলোড করুন:\n"
+            + "Settings → General management / System → Language & input → Voice input (Google) → Offline speech recognition → বাংলা (বাংলাদেশ) ডাউনলোড।\n\n"
+            + "একবার নামালে তারপর ইন্টারনেট ছাড়াই বাংলায় অঙ্ক বলা যাবে।";
+        new AlertDialog.Builder(this)
+            .setTitle("বাংলা অফলাইন ভয়েস প্যাক")
+            .setMessage(msg)
+            .setPositiveButton("বুঝেছি", null)
+            .show();
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD");
+                SpeechRecognizer sr = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
+                sr.triggerModelDownload(i);
+            } catch (Exception ignored) {}
+        }
+    }
+    @Override public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
+        super.onRequestPermissionsResult(req, perms, grants);
+        if (req == REQ_AUDIO && grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) startVoice();
+        else if (req == REQ_AUDIO) toast("মাইক্রোফোনের অনুমতি ছাড়া ভয়েস চলবে না। লিখে/ছবিতে অঙ্ক দিন।");
+        if (req == REQ_CAM_PERM && grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) startCamera();
+    }
+
+    // ================= PHOTO / OCR (bundled ML Kit, fully offline) =================
+    void startCamera() {
+        try {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.TITLE, "MathBolt problem");
+            values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+            cameraUri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            if (cameraUri != null) {
+                i.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
+                i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
+            startActivityForResult(i, REQ_CAMERA);
+        } catch (Exception e) {
+            toast("ক্যামেরা খোলা গেল না। গ্যালারি থেকে ছবি দিন।");
+        }
+    }
+    void startGallery() {
+        Intent i = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+        i.setType("image/*");
+        startActivityForResult(i, REQ_GALLERY);
+    }
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (res != RESULT_OK) return;
+        Uri uri = null;
+        if (req == REQ_CAMERA) uri = cameraUri;
+        else if (req == REQ_GALLERY && data != null) uri = data.getData();
+        if (uri == null && data != null && data.getExtras() != null) {
+            Object thumb = data.getExtras().get("data");
+            if (thumb instanceof Bitmap) { runOcr((Bitmap) thumb); return; }
+        }
+        if (uri == null) { toast("ছবি পাওয়া যায়নি।"); return; }
+        try {
+            Bitmap bmp = MediaStore.Images.Media.getBitmap(getContentResolver(), uri);
+            // downscale huge photos for speed/memory, keep OCR quality
+            int max = 2048;
+            if (bmp.getWidth() > max || bmp.getHeight() > max) {
+                float scale = Math.min((float) max / bmp.getWidth(), (float) max / bmp.getHeight());
+                bmp = Bitmap.createScaledBitmap(bmp, (int) (bmp.getWidth() * scale), (int) (bmp.getHeight() * scale), true);
+            }
+            runOcr(bmp);
+        } catch (Exception e) {
+            toast("ছবি পড়া গেল না। আবার চেষ্টা করুন।");
+        }
+    }
+    void runOcr(Bitmap bmp) {
+        toast("ছবি পড়া হচ্ছে (অফলাইন OCR)…");
+        try {
+            InputImage image = InputImage.fromBitmap(bmp, 0);
+            TextRecognizer recognizerOcr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+            recognizerOcr.process(image)
+                .addOnSuccessListener(text -> {
+                    String raw = text.getText().trim();
+                    if (raw.isEmpty()) {
+                        toast("ছবিতে লেখা পাওয়া যায়নি। আলোতে, সোজা করে, কাছ থেকে ছবি তুলুন। হাতে লেখা অঙ্ক OCR-এ ভুল হতে পারে।");
+                        return;
+                    }
+                    String cleaned = Solver.cleanSpoken(raw.replace("\n", " "));
+                    problemInput.setText(cleaned);
+                    new AlertDialog.Builder(this)
+                        .setTitle("ছবি থেকে যা পড়েছি")
+                        .setMessage(raw + "\n\n→ " + cleaned + "\n\nঠিক আছে কিনা যাচাই করে প্রয়োজনে ঠিক করে তারপর সমাধান চাপুন। ভুল পড়লে উত্তরও ভুল হবে — তাই এই যাচাই জরুরি।")
+                        .setPositiveButton("ঠিক আছে, সমাধান", (d, w) -> doSolve())
+                        .setNegativeButton("আগে ঠিক করি", null)
+                        .show();
+                })
+                .addOnFailureListener(e -> toast("OCR ব্যর্থ হয়েছে। ছবি আবার তুলুন বা লিখে দিন।"));
+        } catch (Throwable t) {
+            toast("OCR চালু করা গেল না। লিখে অঙ্ক দিন।");
+        }
+    }
+
+    // ================= SETTINGS / ONLINE KEY =================
+    String getApiKey() {
+        String enc = prefs.getString("apiKeyEnc", "");
+        if (enc.isEmpty()) return "";
+        try { String k = Online.decryptKey(enc); return k == null ? "" : k; }
+        catch (Throwable t) { return ""; }
+    }
+    void showSettings() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout page = col();
+        page.setPadding(dp(20), dp(14), dp(20), dp(20));
+        page.setBackgroundColor(BG);
+        page.addView(tv("⚙ Settings · সেটিংস", 19, INK, true));
+
+        page.addView(tv("\nথিম · Theme (সব ফ্রি · all free)", 15, ACCENT, true));
+        String[][] themes = {{"midnight", "🌙 Midnight"}, {"light", "☀ Light"},
+            {"emerald", "💚 Emerald"}, {"royal", "👑 Royal"}, {"sunset", "🌇 Sunset"}};
+        for (int i = 0; i < themes.length; i += 3) {
+            LinearLayout tRow = row();
+            for (int j = i; j < Math.min(i + 3, themes.length); j++) {
+                final String name = themes[j][0];
+                boolean sel = themeName.equals(name);
+                Button chip = btn(themes[j][1], sel ? ACCENT : CARD2, sel ? 0xFF1A1200 : INK, 14);
+                LinearLayout.LayoutParams tp = lp(0, dp(50), 1);
+                tp.rightMargin = dp(6); tp.topMargin = dp(8);
+                chip.setOnClickListener(v -> {
+                    themeName = name;
+                    prefs.edit().putString("themeName", name)
+                        .putBoolean("dark", !name.equals("light")).apply();
+                    buildRoot(); showTab(tab);
+                    showSettingsRefresh(null);
+                });
+                tRow.addView(chip, tp);
+            }
+            page.addView(tRow);
+        }
+        page.addView(tv("\nসাজসজ্জা · Customization (সব ফ্রি)", 15, ACCENT, true));
+        page.addView(tv("কীবোর্ডের বোতামের উচ্চতা · Keypad key height", 13, MUTED, false));
+        LinearLayout khRow = row();
+        for (String[] opt : new String[][]{{"compact", "ছোট Compact"}, {"comfortable", "বড় Comfortable"}}) {
+            boolean sel = prefs.getString("keyHeight", "comfortable").equals(opt[0]);
+            Button chip = btn(opt[1], sel ? ACCENT : CARD2, sel ? 0xFF1A1200 : INK, 14);
+            LinearLayout.LayoutParams tp = lp(0, dp(50), 1); tp.rightMargin = dp(6); tp.topMargin = dp(8);
+            chip.setOnClickListener(v -> {
+                prefs.edit().putString("keyHeight", opt[0]).apply();
+                if (tab == 1) showTab(1);
+                showSettingsRefresh(null);
+            });
+            khRow.addView(chip, tp);
+        }
+        page.addView(khRow);
+        page.addView(tv("লেখার আকার · Font size (ধাপ ও ক্যালকুলেটর)", 13, MUTED, false));
+        LinearLayout fsRow = row();
+        for (String[] opt : new String[][]{{"normal", "সাধারণ Normal"}, {"large", "বড় Large"}}) {
+            boolean sel = fontLarge() == opt[0].equals("large");
+            Button chip = btn(opt[1], sel ? ACCENT : CARD2, sel ? 0xFF1A1200 : INK, 14);
+            LinearLayout.LayoutParams tp = lp(0, dp(50), 1); tp.rightMargin = dp(6); tp.topMargin = dp(8);
+            chip.setOnClickListener(v -> {
+                prefs.edit().putBoolean("fontLarge", opt[0].equals("large")).apply();
+                showTab(tab);
+                showSettingsRefresh(null);
+            });
+            fsRow.addView(chip, tp);
+        }
+        page.addView(fsRow);
+        LinearLayout hsRow = row();
+        boolean hap = prefs.getBoolean("haptic", true);
+        boolean snd = prefs.getBoolean("sound", false);
+        Button hapBtn = btn("কাঁপন Haptic " + (hap ? "✓" : "✕"), hap ? ACCENT : CARD2,
+            hap ? 0xFF1A1200 : INK, 14);
+        Button sndBtn = btn("শব্দ Sound " + (snd ? "✓" : "✕"), snd ? ACCENT : CARD2,
+            snd ? 0xFF1A1200 : INK, 14);
+        hapBtn.setOnClickListener(v -> {
+            prefs.edit().putBoolean("haptic", !hap).apply();
+            keyFeedback();
+            showSettingsRefresh(null);
+        });
+        sndBtn.setOnClickListener(v -> {
+            prefs.edit().putBoolean("sound", !snd).apply();
+            keyFeedback();
+            showSettingsRefresh(null);
+        });
+        LinearLayout.LayoutParams hp1 = lp(0, dp(50), 1); hp1.rightMargin = dp(6); hp1.topMargin = dp(8);
+        LinearLayout.LayoutParams hp2 = lp(0, dp(50), 1); hp2.topMargin = dp(8);
+        hsRow.addView(hapBtn, hp1); hsRow.addView(sndBtn, hp2);
+        page.addView(hsRow);
+
+        page.addView(tv("\nমোড · Mode", 15, ACCENT, true));
+        page.addView(tv("Offline: ইন্টারনেট ছাড়া, নেটওয়ার্ক একদম ব্যবহার হয় না।\nAuto: আগে অফলাইন; না পারলে অনলাইন; দুটো পারলে মিলিয়ে যাচাই — না মিললে কোনোটাই নিশ্চিত বলা হয় না।\nOnline: নিজের API key দিয়ে AI; যাচাই করা না গেলে স্পষ্ট \"যাচাই করা যায়নি\" লেখা থাকে।",
+            13, MUTED, false));
+        LinearLayout modeRow = row();
+        for (String m : new String[]{"offline", "auto", "online"}) {
+            Button b = btn(m, mode.equals(m) ? ACCENT : CARD2, mode.equals(m) ? 0xFF1A1200 : INK, 14);
+            LinearLayout.LayoutParams p = lp(0, dp(46), 1); p.rightMargin = dp(6); p.topMargin = dp(8);
+            final String mm = m;
+            b.setOnClickListener(v -> { mode = mm; prefs.edit().putString("mode", mode).apply(); updateModePill(); showSettingsRefresh(sv); });
+            modeRow.addView(b, p);
+        }
+        page.addView(modeRow);
+
+        page.addView(tv("\nঅনলাইন AI key (নিজের, ফ্রি)", 15, ACCENT, true));
+        page.addView(tv(Online.keyHelp(true), 13, MUTED, false));
+        String[] providers = {"gemini", "openai"};
+        LinearLayout provRow = row();
+        for (String pr : providers) {
+            boolean sel = prefs.getString("provider", "gemini").equals(pr);
+            Button b = btn(pr.equals("gemini") ? "Gemini (ফ্রি)" : "OpenAI-compatible", sel ? ACCENT : CARD2, sel ? 0xFF1A1200 : INK, 14);
+            LinearLayout.LayoutParams p = lp(0, dp(46), 1); p.rightMargin = dp(6); p.topMargin = dp(8);
+            b.setOnClickListener(v -> { prefs.edit().putString("provider", pr).apply(); showSettingsRefresh(sv); });
+            provRow.addView(b, p);
+        }
+        page.addView(provRow);
+
+        EditText keyField = new EditText(this);
+        keyField.setHint(getApiKey().isEmpty() ? "API key এখানে বসান (ডিভাইসেই এনক্রিপ্ট করে রাখা হবে)" : "•••••••• key রাখা আছে — বদলাতে নতুন key বসান");
+        keyField.setHintTextColor(MUTED); keyField.setTextColor(INK);
+        keyField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyField.setBackground(roundStroke(CARD, LINE, 12));
+        keyField.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams kp = lp(-1, dp(52), 0); kp.topMargin = dp(10);
+        page.addView(keyField, kp);
+
+        EditText modelField = new EditText(this);
+        modelField.setText(prefs.getString("model", ""));
+        modelField.setHint("Model (খালি রাখলে ডিফল্ট: gemini-2.0-flash / gpt-4o-mini)");
+        modelField.setHintTextColor(MUTED); modelField.setTextColor(INK);
+        modelField.setBackground(roundStroke(CARD, LINE, 12));
+        modelField.setPadding(dp(12), dp(10), dp(12), dp(10));
+        page.addView(modelField, kp);
+
+        EditText endpointField = new EditText(this);
+        endpointField.setText(prefs.getString("endpoint", ""));
+        endpointField.setHint("Endpoint (শুধু OpenAI-compatible custom হলে)");
+        endpointField.setHintTextColor(MUTED); endpointField.setTextColor(INK);
+        endpointField.setBackground(roundStroke(CARD, LINE, 12));
+        endpointField.setPadding(dp(12), dp(10), dp(12), dp(10));
+        page.addView(endpointField, kp);
+
+        TextView status = tv("", 13, MUTED, false);
+        status.setPadding(0, dp(8), 0, 0);
+        LinearLayout btnRow = row();
+        Button save = btn("সংরক্ষণ Save", ACCENT, 0xFF1A1200, 15);
+        Button test = btn("সংযোগ পরীক্ষা Test", CARD2, INK, 15);
+        Button wipe = btn("key মুছুন", CARD2, BAD, 15);
+        save.setOnClickListener(v -> {
+            String k = keyField.getText().toString().trim();
+            SharedPreferences.Editor ed = prefs.edit();
+            ed.putString("model", modelField.getText().toString().trim());
+            ed.putString("endpoint", endpointField.getText().toString().trim());
+            if (!k.isEmpty()) {
+                String enc = Online.encryptKey(k);
+                if (enc == null) { status.setText("key এনক্রিপ্ট করা গেল না — সংরক্ষণ হয়নি।"); return; }
+                ed.putString("apiKeyEnc", enc);
+            }
+            ed.apply();
+            status.setText("✓ সংরক্ষণ হয়েছে। key শুধু এই ডিভাইসে এনক্রিপ্ট করে রাখা আছে।");
+        });
+        test.setOnClickListener(v -> {
+            String k = keyField.getText().toString().trim();
+            if (k.isEmpty()) k = getApiKey();
+            if (k.isEmpty()) { status.setText("আগে API key বসান।"); return; }
+            status.setText("পরীক্ষা চলছে…");
+            Online.testAsync(prefs.getString("provider", "gemini"),
+                endpointField.getText().toString().trim(), modelField.getText().toString().trim(),
+                k, true, new Online.Callback() {
+                    public void onResult(Solution s) { runOnUiThread(() -> status.setText("✓ সংযোগ ঠিক আছে। অনলাইন মোড ব্যবহার করা যাবে।")); }
+                    public void onError(String msg) { runOnUiThread(() -> status.setText("✗ " + msg)); }
+                });
+        });
+        wipe.setOnClickListener(v -> {
+            prefs.edit().remove("apiKeyEnc").apply();
+            status.setText("key মুছে ফেলা হয়েছে।");
+        });
+        LinearLayout.LayoutParams bp = lp(0, dp(50), 1); bp.rightMargin = dp(6); bp.topMargin = dp(10);
+        btnRow.addView(save, bp);
+        LinearLayout.LayoutParams bp2 = lp(0, dp(50), 1); bp2.rightMargin = dp(6); bp2.topMargin = dp(10);
+        btnRow.addView(test, bp2);
+        LinearLayout.LayoutParams bp3 = lp(0, dp(50), 1); bp3.topMargin = dp(10);
+        btnRow.addView(wipe, bp3);
+        page.addView(btnRow);
+        page.addView(status);
+
+        page.addView(tv("\nসততার কথা · Honest limits", 15, ACCENT, true));
+        page.addView(tv("কোনো অ্যাপই \"কখনো ভুল হবে না\" গ্যারান্টি দিতে পারে না। MathBolt-এর সুরক্ষা হলো যাচাই ব্যবস্থা: প্রতিটি উত্তর দ্বিতীয় পদ্ধতিতে মেলানো হয়; মিললে \"✓ যাচাইকৃত\", মেলানো না গেলে \"যাচাই করা যায়নি\", দুই পদ্ধতি আলাদা হলে দুটোই দেখিয়ে সতর্ক করা হয়। প্রমাণ ও জটিল শব্দ-অঙ্কে Online মোড সাহায্য করে, কিন্তু সেখানেও একই যাচাই-দরজা। ছবি/ভয়েসে পড়া অঙ্ক সবসময় নিজে যাচাই করে নিন।",
+            13, MUTED, false));
+        page.addView(tv("\nMathBolt v1.1.0 — Engineered for Shahriar ⚡", 12, MUTED, false));
+
+        sv.addView(page);
+        settingsDialog = new AlertDialog.Builder(this).setView(sv).create();
+        settingsDialog.show();
+    }
+    AlertDialog settingsDialog;
+    void showSettingsRefresh(ScrollView old) {
+        if (settingsDialog != null) settingsDialog.dismiss();
+        showSettings();
+    }
+
+    @Override protected void onDestroy() {
+        if (recognizer != null) recognizer.destroy();
+        super.onDestroy();
+    }
+}
