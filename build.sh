@@ -16,16 +16,23 @@ javac -encoding UTF-8 -cp "$AJAR" -d "$OUT/test-classes" \
   src/com/shahriar/mathbolt/Formulas.java src/com/shahriar/mathbolt/Online.java \
   src/com/shahriar/mathbolt/Units.java src/com/shahriar/mathbolt/Constants.java \
   src/com/shahriar/mathbolt/GraphEngine.java src/com/shahriar/mathbolt/MathExtras.java tests/TestMain.java
-java -cp "$OUT/test-classes:$AJAR" TestMain | tail -3
+java -cp "$OUT/test-classes:$AJAR" TestMain > "$OUT/tests.txt"; tail -3 "$OUT/tests.txt"
 
 echo "== unpack ML Kit / AndroidX AARs =="
 CP="$AJAR"
 : > "$OUT/consumer-rules.pro"
 for aar in libs/*.aar; do
   name=$(basename "$aar" .aar)
+  # Unused AndroidX startup/emoji/lifecycle-process: excluded deliberately.
+  # Their unbundled deps (androidx.tracing.Trace, DefaultLifecycleObserver)
+  # crashed 1.1.0 at launch via InitializationProvider. App needs none of them.
+  case "$name" in startup-runtime-*|emoji2-*|lifecycle-process-*) echo "skip unused $name"; continue;; esac
   mkdir -p "$OUT/aar/$name"
   (cd "$OUT/aar/$name" && unzip -o -q "../../../$aar")
   [ -f "$OUT/aar/$name/classes.jar" ] && CP="$CP:$OUT/aar/$name/classes.jar"
+  # nested jars inside AARs (e.g. emoji2 libs/repackaged.jar flatbuffer) MUST be
+  # included — omitting them shipped missing classes in 1.1.0
+  for nj in "$OUT/aar/$name"/libs/*.jar; do [ -f "$nj" ] && CP="$CP:$nj"; done
   [ -f "$OUT/aar/$name/proguard.txt" ] && cat "$OUT/aar/$name/proguard.txt" >> "$OUT/consumer-rules.pro" || true
   if [ -d "$OUT/aar/$name/assets" ]; then cp -r "$OUT/aar/$name/assets/." "$OUT/assets/"; fi
 done
@@ -81,7 +88,9 @@ if [ ! -f debug.keystore ]; then
     -dname "CN=MathBolt Debug,O=Shahriar,C=BD"
 fi
 "$BT/apksigner" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android \
-  --out "$OUT/MathBolt-1.1.0-debug.apk" "$OUT/mathbolt-aligned.apk"
-"$BT/apksigner" verify --verbose "$OUT/MathBolt-1.1.0-debug.apk" | head -5
-"$BT/aapt" dump badging "$OUT/MathBolt-1.1.0-debug.apk" | head -8
-ls -lh "$OUT/MathBolt-1.1.0-debug.apk"
+  --out "$OUT/MathBolt-1.1.1.apk" "$OUT/mathbolt-aligned.apk"
+"$BT/apksigner" verify --verbose "$OUT/MathBolt-1.1.1.apk" > "$OUT/sign-verify.txt"; head -5 "$OUT/sign-verify.txt"
+"$BT/aapt" dump badging "$OUT/MathBolt-1.1.1.apk" > "$OUT/badging.txt"; head -8 "$OUT/badging.txt"
+ls -lh "$OUT/MathBolt-1.1.1.apk"
+echo "== verify APK (components, missing classes, native libs) =="
+python3 verify_apk.py "$OUT/MathBolt-1.1.1.apk"

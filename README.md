@@ -1,6 +1,6 @@
 # MathBolt ⚡ — BUET Math / Physics / Chemistry Solver
 
-**Version 1.1.0** · Android 8.0+ (minSdk 26) · Whole direct-install APK (not split) · **Completely free and unlimited — no premium, no paywall, no usage cap, nothing locked.**
+**Version 1.1.1** · Android 8.0+ (minSdk 26) · Whole direct-install APK (not split) · **Completely free and unlimited — no premium, no paywall, no usage cap, nothing locked.**
 
 MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission level — by **typing, voice, or photo** — with step-by-step solutions. It works **fully offline** on the phone itself, and also has an **online mode** for hard word problems and proofs. **Bangla and English run together with no language selection**: however you type or speak (Bangla script, English, Roman Bangla, or mixed), it understands and answers in that language automatically.
 
@@ -30,6 +30,7 @@ MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission
 - [Statistics, triangle solver, number theory](#statistics-triangle-solver-number-theory)
 - [History, favorites, themes, sharing](#history-favorites-themes-sharing)
 - [Online mode setup (your own free key)](#online-mode-setup-your-own-free-key)
+- [What's new in 1.1.1](#whats-new-in-111--launch-crash-fixed)
 - [What's new in 1.1.0](#whats-new-in-110)
 - [Honest limits](#honest-limits)
 - [Build from source](#build-from-source)
@@ -38,7 +39,7 @@ MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission
 ---
 
 ## Install
-1. Open the [latest release](../../releases/latest) and download `MathBolt-1.1.0-debug.apk` (about 14 MB).
+1. Open the [latest release](../../releases/latest) and download `MathBolt-1.1.1.apk` (about 14 MB).
 2. Tap the downloaded file. If Android asks, allow **Install unknown apps** for your browser/file manager (this is normal for direct APK installs outside Play Store).
 3. Tap **Install**, then **Open**. No account, no sign-up, nothing to pay.
 4. Updating: install the newer APK over the old one — your history, favorites and settings stay.
@@ -162,6 +163,13 @@ Online mode uses **your own** API key — no secret is embedded in the APK, and 
 4. Set the header mode to **Auto** or **Online**. Never share your key with anyone; it stays on your device.
 Note: the free tier of the AI provider has its own daily quota; if it is exhausted the app says so and offline mode keeps working.
 
+## What's new in 1.1.1 — launch crash fixed
+- **Fixed the black-screen crash on launch in 1.1.0.** Root cause: the app declared AndroidX Startup's `InitializationProvider`, whose code calls `androidx.tracing.Trace` — a class that was not bundled in the APK — so the process died with `NoClassDefFoundError` before the first screen. EmojiCompat/lifecycle initializers had the same class of problem (missing `DefaultLifecycleObserver` and emoji flatbuffer classes, the latter because the build ignored jars nested inside AARs).
+- The unused startup/emoji/lifecycle-process libraries are removed, ML Kit now initializes lazily on first photo use (a photo/OCR failure can never block app launch), and startup errors are shown honestly on screen instead of a black screen.
+- The build now includes jars nested inside AARs and runs an APK verification step that fails the build if any manifest component or referenced class is missing from the dex.
+- Voice/gallery/camera error handling hardened (all errors caught, no crash paths).
+- Same full app, real size: all features, bundled offline OCR models and native libraries included, nothing cut. Installs over 1.1.0 keeping history/settings.
+
 ## What's new in 1.1.0
 - Formula library 168 → **404** (21 chapters, variable meanings for every formula, all inserts solver-verified), including dedicated **ln/log (14), differentiation (23), integration (25)** tables.
 - **134 constants** and a **239-unit / 31-category converter** integrated into the calculator (CONST / CONV / Σ buttons), with natural-language conversion in Bangla/English/Roman Bangla.
@@ -179,7 +187,7 @@ Note: the free tier of the AI provider has its own daily quota; if it is exhaust
 - Deferred (not in this version, no fake buttons): 3D graphing, full interactive geometry construction, double integrals, cloud sync/accounts, video explanations.
 
 ## Build from source
-Manual build, no Gradle: `./build.sh` runs the unit tests, then javac → R8 shrink → aapt2 → zipalign → apksigner, producing `build/MathBolt-1.1.0-debug.apk`.
+Manual build, no Gradle: `./build.sh` runs the unit tests, then javac → R8 shrink → aapt2 → zipalign → apksigner, producing `build/MathBolt-1.1.1.apk`.
 - Needs JDK 17 and Android SDK 34 (build-tools 34.0.0). Point `JAVA_HOME` / `ANDROID_HOME` at yours (defaults: `~/workspace/toolchain/jdk` and `~/workspace/toolchain/android-sdk`).
 - Third-party libraries (ML Kit text recognition + AndroidX/support AARs/JARs) live in `libs/` and are **not** in this repository (binaries); see [libs/README.md](libs/README.md) for the exact list and where to download each from Google Maven / Maven Central. The debug keystore is generated by `build.sh` if missing and is not committed.
 

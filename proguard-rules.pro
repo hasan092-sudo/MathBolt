@@ -5,7 +5,6 @@
 -keep class com.google.android.gms.internal.mlkit_** { *; }
 -keep class com.google.firebase.components.** { *; }
 -keep class com.google.android.datatransport.** { *; }
--keep class androidx.startup.** { *; }
--keep class androidx.lifecycle.ProcessLifecycleInitializer { *; }
--keep class androidx.emoji2.text.EmojiCompatInitializer { *; }
 -keepattributes Signature,Exceptions,InnerClasses,EnclosingMethod,*Annotation*
+# NOTE: do NOT keep androidx.startup/emoji2/lifecycle-process: unused, and
+# their missing deps (androidx.tracing, DefaultLifecycleObserver) crashed 1.1.0 launch.

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.shahriar.mathbolt"
-    android:versionCode="2"
-    android:versionName="1.1.0">
+    android:versionCode="3"
+    android:versionName="1.1.1">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -47,11 +47,8 @@
         <meta-data
             android:name="com.google.mlkit.vision.DEPENDENCIES"
             android:value="ocr" />
-        <provider
-            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
-            android:authorities="com.shahriar.mathbolt.mlkitinitprovider"
-            android:exported="false"
-            android:initOrder="99" />
+        <!-- ML Kit initialized lazily in code on first photo use, NOT via a
+             startup provider: a provider crash must never black-screen launch. -->
         <service
             android:name="com.google.mlkit.common.internal.MlKitComponentDiscoveryService"
             android:directBootAware="true"
@@ -71,18 +68,9 @@
             android:name="com.google.android.gms.common.api.GoogleApiActivity"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:exported="false" />
-
-        <provider
-            android:name="androidx.startup.InitializationProvider"
-            android:authorities="com.shahriar.mathbolt.androidx-startup"
-            android:exported="false">
-            <meta-data
-                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
-                android:value="androidx.startup" />
-            <meta-data
-                android:name="androidx.emoji2.text.EmojiCompatInitializer"
-                android:value="androidx.startup" />
-        </provider>
+        <!-- No androidx.startup provider: app uses neither ProcessLifecycle nor
+             EmojiCompat, and the bundled startup-runtime requires androidx.tracing
+             (not included), which crashed launch with NoClassDefFoundError. -->
 
         <service
             android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"

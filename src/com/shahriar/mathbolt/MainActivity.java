@@ -74,6 +74,21 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        try {
+            initUi();
+        } catch (Throwable t) {
+            // Never black-screen: show the real error honestly instead of dying.
+            android.util.Log.e("MathBolt", "startup failed", t);
+            TextView err = new TextView(this);
+            err.setText("MathBolt চালু হতে সমস্যা হয়েছে · Startup problem\n\n"
+                + t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage())
+                + "\n\nঅ্যাপটি বন্ধ করে আবার খুলুন। সমস্যা থাকলে এই লেখাটির ছবি পাঠান।");
+            err.setTextColor(0xFFF2F4FF); err.setTextSize(16); err.setPadding(48, 64, 48, 48);
+            err.setBackgroundColor(0xFF0B1020);
+            setContentView(err);
+        }
+    }
+    void initUi() {
         prefs = getSharedPreferences("mathbolt", MODE_PRIVATE);
         dark = prefs.getBoolean("dark", true);
         themeName = prefs.getString("themeName", dark ? "midnight" : "light");
@@ -2391,7 +2406,7 @@ public class MainActivity extends Activity {
                 public void onEvent(int t, Bundle p) {}
             });
             recognizer.startListening(i);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             toast("ভয়েস চালু করা গেল না। লিখে বা ছবি তুলে অঙ্ক দিন।");
         }
     }
@@ -2411,7 +2426,7 @@ public class MainActivity extends Activity {
                 i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD");
                 SpeechRecognizer sr = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
                 sr.triggerModelDownload(i);
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
         }
     }
     @Override public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
@@ -2434,14 +2449,18 @@ public class MainActivity extends Activity {
                 i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             }
             startActivityForResult(i, REQ_CAMERA);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             toast("ক্যামেরা খোলা গেল না। গ্যালারি থেকে ছবি দিন।");
         }
     }
     void startGallery() {
-        Intent i = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
-        i.setType("image/*");
-        startActivityForResult(i, REQ_GALLERY);
+        try {
+            Intent i = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+            i.setType("image/*");
+            startActivityForResult(i, REQ_GALLERY);
+        } catch (Throwable e) {
+            toast("গ্যালারি খোলা গেল না। ছবি তুলে বা লিখে অঙ্ক দিন।");
+        }
     }
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
@@ -2456,6 +2475,7 @@ public class MainActivity extends Activity {
         if (uri == null) { toast("ছবি পাওয়া যায়নি।"); return; }
         try {
             Bitmap bmp = MediaStore.Images.Media.getBitmap(getContentResolver(), uri);
+            if (bmp == null) { toast("ছবি পড়া গেল না। আবার চেষ্টা করুন।"); return; }
             // downscale huge photos for speed/memory, keep OCR quality
             int max = 2048;
             if (bmp.getWidth() > max || bmp.getHeight() > max) {
@@ -2463,13 +2483,14 @@ public class MainActivity extends Activity {
                 bmp = Bitmap.createScaledBitmap(bmp, (int) (bmp.getWidth() * scale), (int) (bmp.getHeight() * scale), true);
             }
             runOcr(bmp);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             toast("ছবি পড়া গেল না। আবার চেষ্টা করুন।");
         }
     }
     void runOcr(Bitmap bmp) {
         toast("ছবি পড়া হচ্ছে (অফলাইন OCR)…");
         try {
+            com.google.mlkit.common.MlKit.initialize(getApplicationContext());
             InputImage image = InputImage.fromBitmap(bmp, 0);
             TextRecognizer recognizerOcr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
             recognizerOcr.process(image)
