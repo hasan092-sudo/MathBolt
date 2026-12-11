@@ -67,8 +67,12 @@ public class MainActivity extends Activity {
     java.util.Map<Character, Double> paramVals = new java.util.LinkedHashMap<>();
     // voice/photo
     SpeechRecognizer recognizer;
+    int voiceGen = 0;
     Uri cameraUri;
-    static final int REQ_CAMERA = 11, REQ_GALLERY = 12, REQ_AUDIO = 13, REQ_CAM_PERM = 14;
+    java.io.File cameraFile;
+    static boolean mlKitReady = false;
+    TextRecognizer ocrClient;
+    static final int REQ_CAMERA = 11, REQ_GALLERY = 12, REQ_AUDIO = 13, REQ_CAM_PERM = 14, REQ_VOICE = 15;
 
     int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
@@ -94,7 +98,11 @@ public class MainActivity extends Activity {
         themeName = prefs.getString("themeName", dark ? "midnight" : "light");
         exactMode = prefs.getBoolean("exactMode", false);
         ensureSession();
-        mode = prefs.getString("mode", "offline");
+        mode = prefs.getString("mode", "auto");
+        if (!mode.equals("offline") && !mode.equals("auto") && !mode.equals("online")) mode = "auto";
+        if (mode.equals("online") && getApiKey().isEmpty()) {
+            mode = "auto"; prefs.edit().putString("mode", mode).apply();
+        }
         loadHistory();
         buildRoot();
         showTab(0);
@@ -175,9 +183,23 @@ public class MainActivity extends Activity {
         b.setText(text); b.setTextSize(sp); b.setTextColor(fg);
         b.setBackground(round(bg, 14));
         b.setAllCaps(false);
-        b.setMinHeight(dp(48));
-        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        b.setMinHeight(dp(48)); b.setMinWidth(0); b.setMinimumWidth(0);
+        b.setPadding(dp(6), dp(8), dp(6), dp(8));
+        b.setGravity(Gravity.CENTER);
+        b.setLineSpacing(0, 1.05f);
+        if (text.length() <= 26) {
+            b.setSingleLine(true); b.setEllipsize(TextUtils.TruncateAt.END);
+            try { b.setAutoSizeTextTypeUniformWithConfiguration(dp(8), dp((int) sp), dp(1),
+                TypedValue.COMPLEX_UNIT_PX); } catch (Throwable ignored) {}
+        } else { b.setMaxLines(3); }
         return b;
+    }
+    TextView fit(TextView t, float minSp) {
+        t.setSingleLine(true); t.setEllipsize(TextUtils.TruncateAt.END);
+        try { t.setAutoSizeTextTypeUniformWithConfiguration(dp((int) minSp),
+            dp((int) (t.getTextSize() / getResources().getDisplayMetrics().scaledDensity)), dp(1),
+            TypedValue.COMPLEX_UNIT_PX); } catch (Throwable ignored) {}
+        return t;
     }
     LinearLayout col() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
     LinearLayout row() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
@@ -200,10 +222,10 @@ public class MainActivity extends Activity {
         LinearLayout titles = col();
         titles.setPadding(dp(8), 0, 0, 0);
         titles.addView(tv("MathBolt", 22, INK, true));
-        titles.addView(tv("BUET ভর্তি · HSC — গণিত · পদার্থ · রসায়ন", 12, MUTED, false));
+        titles.addView(fit(tv("BUET ভর্তি · HSC — গণিত · পদার্থ · রসায়ন", 12, MUTED, false), 8));
         header.addView(titles, lp(0, -2, 1));
         modePill = tv("", 12, BG, true);
-        modePill.setPadding(dp(10), dp(5), dp(10), dp(5));
+        modePill.setPadding(dp(10), dp(7), dp(10), dp(7)); fit(modePill, 9);
         modePill.setBackground(round(ACCENT2, 20));
         modePill.setOnClickListener(v -> cycleMode());
         header.addView(modePill);
@@ -220,7 +242,7 @@ public class MainActivity extends Activity {
 
         navBar = row();
         navBar.setBackgroundColor(CARD);
-        navBar.setPadding(dp(4), dp(4), dp(4), dp(8));
+        navBar.setPadding(dp(2), dp(4), dp(2), dp(10));
         String[][] tabs = {{"সমাধান", "Solve"}, {"ক্যালকুলেটর", "Calc"}, {"রূপান্তর", "Convert"}, {"গ্রাফ", "Graph"}, {"সূত্র·ধ্রুবক", "Library"}, {"ইতিহাস", "History"}};
         String[] icons = {"✎", "⌗", "⇄", "∿", "Σ", "☰"};
         for (int i = 0; i < tabs.length; i++) {
@@ -229,8 +251,8 @@ public class MainActivity extends Activity {
             item.setGravity(Gravity.CENTER);
             item.setPadding(dp(2), dp(6), dp(2), dp(4));
             TextView ic = tv(icons[i], 18, MUTED, true); ic.setGravity(Gravity.CENTER);
-            TextView lb = tv(tabs[i][0], 12, MUTED, true); lb.setGravity(Gravity.CENTER);
-            TextView lb2 = tv(tabs[i][1], 9, MUTED, false); lb2.setGravity(Gravity.CENTER);
+            TextView lb = fit(tv(tabs[i][0], 11, MUTED, true), 7); lb.setGravity(Gravity.CENTER);
+            TextView lb2 = fit(tv(tabs[i][1], 9, MUTED, false), 6); lb2.setGravity(Gravity.CENTER);
             item.addView(ic); item.addView(lb); item.addView(lb2);
             item.setTag(new TextView[]{ic, lb, lb2});
             item.setOnClickListener(v -> showTab(idx));
@@ -246,6 +268,15 @@ public class MainActivity extends Activity {
         modePill.setBackground(round(mode.equals("offline") ? ACCENT2 : ACCENT, 20));
     }
     void cycleMode() {
+        if (mode.equals("auto") && getApiKey().isEmpty()) {
+            new AlertDialog.Builder(this)
+                .setTitle("Online মোডে API key লাগবে")
+                .setMessage("এখনো কোনো API key বসানো নেই, তাই Online মোড চালু করা হয়নি — Auto মোডেই আছে (অফলাইন উত্তর চলবে)।\n\nফ্রি key নিতে নিচের লিংকে যান, key তৈরি করে ⚙ Settings-এ বসান।")
+                .setPositiveButton("🔗 ফ্রি key নিন", (d, w) -> openApiKeyPage())
+                .setNegativeButton("⚙ Settings", (d, w) -> showSettings())
+                .setNeutralButton("বন্ধ", null).show();
+            return;
+        }
         mode = mode.equals("offline") ? "auto" : mode.equals("auto") ? "online" : "offline";
         prefs.edit().putString("mode", mode).apply();
         updateModePill();
@@ -294,7 +325,7 @@ public class MainActivity extends Activity {
         String[][] subs = {{"auto", "অটো Auto"}, {"math", "গণিত Math"}, {"physics", "পদার্থ Physics"}, {"chemistry", "রসায়ন Chem"}};
         for (String[] s : subs) {
             Button c = btn(s[1], subject.equals(s[0]) ? ACCENT : CARD, subject.equals(s[0]) ? 0xFF1A1200 : INK, 13);
-            LinearLayout.LayoutParams p = lp(0, dp(44), 1); p.rightMargin = dp(6);
+            LinearLayout.LayoutParams p = lp(0, -2, 1); p.rightMargin = dp(6);
             c.setOnClickListener(v -> { subject = s[0]; showTab(0); });
             chips.addView(c, p);
         }
@@ -309,10 +340,21 @@ public class MainActivity extends Activity {
         problemInput.setTextColor(INK);
         problemInput.setTextSize(17);
         problemInput.setBackground(null);
-        problemInput.setMinLines(2);
+        problemInput.setMinLines(2); problemInput.setMaxLines(6);
         problemInput.setGravity(Gravity.TOP);
-        if (!lastProblem.isEmpty()) problemInput.setText(lastProblem);
-        inputCard.addView(problemInput);
+        problemInput.setVerticalScrollBarEnabled(true);
+        if (!lastProblem.isEmpty() && lastProblem.length() <= 300) problemInput.setText(lastProblem);
+        LinearLayout inputRow = row();
+        inputRow.addView(problemInput, lp(0, -2, 1));
+        Button clearBtn = btn("✕", CARD2, BAD, 18);
+        clearBtn.setContentDescription("মুছুন · Clear");
+        clearBtn.setOnClickListener(v -> {
+            problemInput.setText(""); lastProblem = ""; lastSolution = null;
+            if (resultBox != null) resultBox.removeAllViews();
+            toast("মুছে ফেলা হয়েছে");
+        });
+        inputRow.addView(clearBtn, lp(dp(48), dp(48), 0));
+        inputCard.addView(inputRow);
         LinearLayout actions = row();
         Button voice = btn("🎤 বলুন Voice", CARD2, INK, 14);
         Button photo = btn("📷 ছবি Photo", CARD2, INK, 14);
@@ -320,11 +362,11 @@ public class MainActivity extends Activity {
         voice.setOnClickListener(v -> startVoice());
         photo.setOnClickListener(v -> startCamera());
         gallery.setOnClickListener(v -> startGallery());
-        LinearLayout.LayoutParams ap = lp(0, dp(48), 1); ap.rightMargin = dp(6);
+        LinearLayout.LayoutParams ap = lp(0, -2, 1); ap.rightMargin = dp(6);
         actions.addView(voice, ap);
-        LinearLayout.LayoutParams ap2 = lp(0, dp(48), 1); ap2.rightMargin = dp(6);
+        LinearLayout.LayoutParams ap2 = lp(0, -2, 1); ap2.rightMargin = dp(6);
         actions.addView(photo, ap2);
-        actions.addView(gallery, lp(0, dp(48), 1));
+        actions.addView(gallery, lp(0, -2, 1));
         inputCard.addView(actions);
         page.addView(inputCard);
 
@@ -352,7 +394,7 @@ public class MainActivity extends Activity {
                 final String ex = examples[j];
                 Button c = btn(ex, CARD, MUTED, 12);
                 c.setMinHeight(dp(40));
-                LinearLayout.LayoutParams p = lp(0, dp(40), 1); p.rightMargin = dp(6); p.topMargin = dp(6);
+                LinearLayout.LayoutParams p = lp(0, -2, 1); p.rightMargin = dp(6); p.topMargin = dp(6);
                 c.setOnClickListener(v -> { problemInput.setText(ex); doSolve(); });
                 r.addView(c, p);
             }
@@ -367,9 +409,146 @@ public class MainActivity extends Activity {
         return scroll(page);
     }
 
+    void showSegmentPicker(String text) {
+        java.util.List<String> segs = Solver.problemSegments(text);
+        if (segs.isEmpty()) {
+            new AlertDialog.Builder(this).setTitle("লেখাটা বোঝা যাচ্ছে না")
+                .setMessage("অনেক লেখা একসঙ্গে এসেছে বা লেখাটা এলোমেলো। ভুল উত্তর না দিতে আমি থামলাম। একটা মাত্র অঙ্ক রেখে বাকিটা মুছে দিন (✕ দিয়ে পুরোটা মুছতেও পারবেন), তারপর সমাধান চাপুন।")
+                .setPositiveButton("ঠিক করি", null)
+                .setNegativeButton("✕ সব মুছুন", (d, w) -> { problemInput.setText(""); lastProblem = ""; })
+                .show();
+            return;
+        }
+        showQuestionList(segs);
+    }
+    /** OCR / multi-question list: only the questions, in order, each editable,
+     *  answer shown under its own question. Solve one, next, or all in order. */
+    void showQuestionList(java.util.List<String> questions) {
+        LinearLayout page = col();
+        page.setPadding(dp(16), dp(12), dp(16), dp(16));
+        page.setBackgroundColor(BG);
+        page.addView(tv("ছবির প্রশ্নসমূহ · Questions (" + questions.size() + ")", 18, INK, true));
+        page.addView(tv("শুধু প্রশ্নগুলো আলাদা করা হয়েছে — বাড়তি লেখা বাদ। কোনোটা ভুল পড়লে ঠিক করে নিন, তারপর সেই প্রশ্নের সমাধান চাপুন। একটা একটা করে, পরের প্রশ্ন ধরে, বা পরপর সবগুলো একসঙ্গে করা যাবে।", 13, MUTED, false));
+        final java.util.List<EditText> fields = new ArrayList<>();
+        final java.util.List<TextView> results = new ArrayList<>();
+        final java.util.List<View> cards = new ArrayList<>();
+        final ScrollView[] scrollRef = new ScrollView[1];
+        AlertDialog dlg = new AlertDialog.Builder(this).create();
+        Button allBtn = btn("▶ পরপর সব সমাধান · Solve all in order", ACCENT, 0xFF1A1200, 15);
+        LinearLayout.LayoutParams alp = lp(-1, -2, 0); alp.topMargin = dp(10);
+        page.addView(allBtn, alp);
+        for (int i = 0; i < questions.size(); i++) {
+            final int idx = i;
+            LinearLayout card = col();
+            card.setBackground(roundStroke(CARD, LINE, 16));
+            card.setPadding(dp(14), dp(10), dp(14), dp(12));
+            LinearLayout.LayoutParams cp = lp(-1, -2, 0); cp.topMargin = dp(12);
+            card.addView(tv("প্রশ্ন " + (idx + 1) + " · Question " + (idx + 1), 14, ACCENT, true));
+            EditText field = new EditText(this);
+            field.setText(Solver.cleanSpoken(questions.get(i)));
+            field.setTextColor(INK); field.setHintTextColor(MUTED);
+            field.setTextSize(16); field.setMaxLines(4);
+            field.setBackground(roundStroke(CARD2, LINE, 12));
+            field.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout.LayoutParams fp = lp(-1, -2, 0); fp.topMargin = dp(8);
+            card.addView(field, fp);
+            TextView result = tv("", 15, INK, false);
+            result.setTextIsSelectable(true);
+            result.setPadding(0, dp(10), 0, 0);
+            result.setVisibility(View.GONE);
+            LinearLayout btnRow = row(); btnRow.setPadding(0, dp(10), 0, 0);
+            Button solveBtn = btn("⚡ এই প্রশ্নের সমাধান", ACCENT, 0xFF1A1200, 14);
+            Button nextBtn = btn("পরের প্রশ্ন →", CARD2, ACCENT2, 14);
+            nextBtn.setVisibility(idx + 1 < questions.size() ? View.VISIBLE : View.GONE);
+            solveBtn.setOnClickListener(v -> solveOneQuestion(field, result, null));
+            nextBtn.setOnClickListener(v -> {
+                solveOneQuestion(field, result, () -> {
+                    if (idx + 1 < cards.size() && scrollRef[0] != null)
+                        scrollRef[0].post(() -> scrollRef[0].smoothScrollTo(0, cards.get(idx + 1).getTop()));
+                    if (idx + 1 < fields.size()) fields.get(idx + 1).requestFocus();
+                });
+            });
+            LinearLayout.LayoutParams bp1 = lp(0, -2, 1.4f); bp1.rightMargin = dp(6);
+            btnRow.addView(solveBtn, bp1);
+            btnRow.addView(nextBtn, lp(0, -2, 1));
+            card.addView(btnRow);
+            card.addView(result);
+            page.addView(card, cp);
+            fields.add(field); results.add(result); cards.add(card);
+        }
+        allBtn.setOnClickListener(v -> solveAllInOrder(fields, results, 0));
+        Button closeBtn = btn("বন্ধ · Close", CARD2, INK, 15);
+        LinearLayout.LayoutParams clp = lp(-1, -2, 0); clp.topMargin = dp(14);
+        closeBtn.setOnClickListener(v -> dlg.dismiss());
+        page.addView(closeBtn, clp);
+        ScrollView sv = scroll(page);
+        scrollRef[0] = sv;
+        dlg.setView(sv);
+        dlg.show();
+    }
+    void solveAllInOrder(java.util.List<EditText> fields, java.util.List<TextView> results, int idx) {
+        if (idx >= fields.size()) { toast("সব প্রশ্নের সমাধান শেষ ✓"); return; }
+        solveOneQuestion(fields.get(idx), results.get(idx),
+            () -> solveAllInOrder(fields, results, idx + 1));
+    }
+    void solveOneQuestion(EditText field, TextView result, Runnable done) {
+        String q = field.getText().toString().trim();
+        if (q.isEmpty()) { toast("প্রশ্নটা খালি।"); if (done != null) done.run(); return; }
+        problemInput.setText(q);
+        boolean bn = Solver.detectBangla(q);
+        Solution offline;
+        try { offline = Solver.solve(q, subject); }
+        catch (Throwable t) { offline = Solver.unsupported(q, bn, "ত্রুটি / Error"); }
+        String key = getApiKey();
+        boolean needOnline = !mode.equals("offline") && !key.isEmpty()
+            && (offline.status == Solution.Status.UNSUPPORTED
+                || offline.status == Solution.Status.UNCERTAIN);
+        if (!needOnline) {
+            result.setText(offline.toText(bn));
+            result.setVisibility(View.VISIBLE);
+            saveHistory(q, offline);
+            if (done != null) done.run();
+            return;
+        }
+        result.setText("⏳ অনলাইনে সমাধান করা হচ্ছে…");
+        result.setVisibility(View.VISIBLE);
+        final Solution off = offline;
+        Online.solveAsync(prefs.getString("provider", "gemini"), prefs.getString("endpoint", ""),
+            prefs.getString("model", ""), key, q, bn, off, new Online.Callback() {
+                public void onResult(Solution sol) {
+                    runOnUiThread(() -> {
+                        result.setText(sol.toText(bn)); saveHistory(q, sol);
+                        if (done != null) done.run();
+                    });
+                }
+                public void onError(String msg) {
+                    runOnUiThread(() -> {
+                        result.setText(msg + "\n\n" + off.toText(bn));
+                        if (done != null) done.run();
+                    });
+                }
+            });
+    }
+    void showRealError(String title, Throwable t) {
+        String msg = t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage());
+        android.util.Log.e("MathBolt", title, t);
+        TextView tv = tv(msg + "\n\nএই লেখাটির ছবি পাঠালে ঠিক করা সহজ হবে।", 14, INK, false);
+        tv.setTextIsSelectable(true); tv.setPadding(dp(20), dp(14), dp(20), dp(6));
+        new AlertDialog.Builder(this).setTitle(title).setView(tv)
+            .setPositiveButton("বুঝেছি", null).show();
+    }
+    void openApiKeyPage() {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey"));
+            startActivity(i);
+        } catch (Throwable t) {
+            toast("ব্রাউজার খোলা গেল না। নিজে যান: aistudio.google.com/apikey");
+        }
+    }
     void doSolve() {
         String problem = problemInput.getText().toString().trim();
         if (problem.isEmpty()) { toast("আগে অঙ্কটি লিখুন / বলুন / ছবি তুলুন।"); return; }
+        if (Solver.isGarbageInput(problem)) { showSegmentPicker(problem); return; }
         lastProblem = problem;
         hideKeyboard();
         // "graph ako ..." / "x^2+y^2=25 er graph" -> draw directly
@@ -466,14 +645,15 @@ public class MainActivity extends Activity {
         LinearLayout card = col();
         card.setBackground(roundStroke(CARD, LINE, 18));
         card.setPadding(dp(16), dp(14), dp(16), dp(14));
-        LinearLayout head = row();
-        head.addView(tv(s.title.isEmpty() ? "সমাধান" : s.title, 17, INK, true), lp(0, -2, 1));
+        LinearLayout head = col();
+        head.addView(tv(s.title.isEmpty() ? "সমাধান" : s.title, 17, INK, true));
         int sc = s.status == Solution.Status.VERIFIED ? GOOD
                : s.status == Solution.Status.CONFLICT ? BAD : WARN;
         TextView pill = tv(s.statusLabel(bn), 12, 0xFF10131F, true);
         pill.setPadding(dp(10), dp(5), dp(10), dp(5));
         pill.setBackground(round(sc, 20));
-        head.addView(pill);
+        LinearLayout pillRow2 = row(); pillRow2.setPadding(0, dp(6), 0, dp(2));
+        pillRow2.addView(pill); head.addView(pillRow2);
         card.addView(head);
         // Expandable steps (Photomath/Symbolab style): first 3 shown, rest on tap;
         // a muted "কেন? Why:" line under a step when the engine can explain it.
@@ -777,10 +957,10 @@ public class MainActivity extends Activity {
         constBtn.setOnClickListener(v -> constantsDialog(true));
         convBtn.setOnClickListener(v -> showTab(2));
         formBtn.setOnClickListener(v -> formulasDialog());
-        LinearLayout.LayoutParams tp1 = lp(0, dp(48), 1); tp1.rightMargin = dp(6);
-        LinearLayout.LayoutParams tp2 = lp(0, dp(48), 1); tp2.rightMargin = dp(6);
+        LinearLayout.LayoutParams tp1 = lp(0, -2, 1); tp1.rightMargin = dp(6);
+        LinearLayout.LayoutParams tp2 = lp(0, -2, 1); tp2.rightMargin = dp(6);
         toolRow.addView(constBtn, tp1); toolRow.addView(convBtn, tp2);
-        toolRow.addView(formBtn, lp(0, dp(48), 1));
+        toolRow.addView(formBtn, lp(0, -2, 1));
         page.addView(toolRow);
         // Premium row (HiPER/Qalculate/SpeedCrunch style, all free):
         // variables/functions, tools, exact-fraction toggle, big precision.
@@ -799,11 +979,11 @@ public class MainActivity extends Activity {
             showTab(1);
         });
         bigBtn.setOnClickListener(v -> bigPrecisionDialog());
-        LinearLayout.LayoutParams q1 = lp(0, dp(48), 1); q1.rightMargin = dp(6);
-        LinearLayout.LayoutParams q2 = lp(0, dp(48), 1.4f); q2.rightMargin = dp(6);
-        LinearLayout.LayoutParams q3 = lp(0, dp(48), 1.3f); q3.rightMargin = dp(6);
+        LinearLayout.LayoutParams q1 = lp(0, -2, 1); q1.rightMargin = dp(6);
+        LinearLayout.LayoutParams q2 = lp(0, -2, 1.4f); q2.rightMargin = dp(6);
+        LinearLayout.LayoutParams q3 = lp(0, -2, 1.3f); q3.rightMargin = dp(6);
         toolRow2.addView(varBtn, q1); toolRow2.addView(toolsBtn, q2);
-        toolRow2.addView(exactBtn, q3); toolRow2.addView(bigBtn, lp(0, dp(48), 1));
+        toolRow2.addView(exactBtn, q3); toolRow2.addView(bigBtn, lp(0, -2, 1));
         page.addView(toolRow2);
         // History tape (SpeedCrunch/HiPER style): chips above the keypad
         LinearLayout tapeHead = row();
@@ -2338,7 +2518,13 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ================= VOICE (offline-first) =================
+    // ================= VOICE (offline-first, staged fallback) =================
+    // ERROR_CLIENT (5) on real phones came from: destroyed recognizer's stale
+    // callback, on-device recognizer with an unsupported language, and
+    // EXTRA_PREFER_OFFLINE with no offline pack. Fix: generation guard so
+    // stale callbacks are ignored, cancel+destroy+null between attempts,
+    // staged fallback on-device bn -> regular bn -> regular en -> system
+    // voice UI, with a delay between attempts.
     void startVoice() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
@@ -2348,53 +2534,88 @@ public class MainActivity extends Activity {
             toast("এই ফোনে ভয়েস রিকগনিশন নেই। লিখে বা ছবি তুলে অঙ্ক দিন।");
             return;
         }
-        listenWithLanguage("bn-BD", true);
+        listenStage(0);
     }
-    void listenWithLanguage(String lang, boolean firstTry) {
+    void destroyRecognizer() {
+        if (recognizer != null) {
+            try { recognizer.cancel(); } catch (Throwable ignored) {}
+            try { recognizer.destroy(); } catch (Throwable ignored) {}
+            recognizer = null;
+        }
+    }
+    void listenStage(final int stage) {
+        final int gen = ++voiceGen;
+        destroyRecognizer();
+        final String lang = stage <= 1 ? "bn-BD" : "en-US";
         try {
-            if (recognizer != null) recognizer.destroy();
-            boolean onDevice = false;
-            if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
-                recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
-                onDevice = true;
-            } else {
-                recognizer = SpeechRecognizer.createSpeechRecognizer(this);
-            }
+            boolean onDevice = stage == 0 && Build.VERSION.SDK_INT >= 31
+                && SpeechRecognizer.isOnDeviceRecognitionAvailable(this);
+            recognizer = onDevice ? SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+                                  : SpeechRecognizer.createSpeechRecognizer(this);
             final boolean od = onDevice;
             Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang);
-            i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+            i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+            if (od) i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
             i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
             recognizer.setRecognitionListener(new RecognitionListener() {
                 public void onReadyForSpeech(Bundle p) {
-                    toast("🎤 বলুন… (" + (lang.startsWith("bn") ? "বাংলা" : "English") + (od ? ", অফলাইন" : "") + ") যেমন: \"x স্কয়ার বিয়োগ পাঁচ x যোগ ছয় সমান শূন্য সমাধান\"");
+                    if (gen != voiceGen) return;
+                    toast("🎤 বলুন… (" + (lang.startsWith("bn") ? "বাংলা" : "English") + (od ? ", অফলাইন" : "") + ")");
                 }
                 public void onResults(Bundle results) {
+                    if (gen != voiceGen) return;
                     ArrayList<String> list = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    if (list != null && !list.isEmpty()) {
-                        String cleaned = Solver.cleanSpoken(list.get(0));
-                        problemInput.setText(cleaned);
+                    destroyRecognizer();
+                    if (list != null && !list.isEmpty() && !list.get(0).trim().isEmpty()) {
+                        problemInput.setText(Solver.cleanSpoken(list.get(0)));
                         toast("শুনেছি: " + list.get(0) + "\nঠিক আছে কিনা দেখে সমাধান চাপুন।");
                     } else toast("কিছু শোনা যায়নি। আবার বলুন।");
                 }
                 public void onPartialResults(Bundle p) {
+                    if (gen != voiceGen) return;
                     ArrayList<String> list = p.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                     if (list != null && !list.isEmpty()) problemInput.setText(Solver.cleanSpoken(list.get(0)));
                 }
                 public void onError(int error) {
-                    if ((error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
-                            || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) && firstTry) {
-                        showVoicePackHelp();
-                        listenWithLanguage("en-US", false);
-                    } else if (error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
-                        toast("ভয়েসের জন্য অফলাইন ভাষা-প্যাক এই ফোনে নেই, আর নেটওয়ার্কও নেই। অনলাইন হলে একবার বাংলা অফলাইন প্যাক ডাউনলোড করে নিন (Settings → Voice input), তারপর অফলাইনেই চলবে।");
-                    } else if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        toast("কিছু বোঝা যায়নি। আবার স্পষ্ট করে বলুন।");
+                    if (gen != voiceGen) return; // stale callback from destroyed recognizer
+                    destroyRecognizer();
+                    boolean retryable = error == SpeechRecognizer.ERROR_CLIENT
+                        || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                        || error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                        || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+                        || error == SpeechRecognizer.ERROR_NETWORK
+                        || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                        || error == SpeechRecognizer.ERROR_SERVER;
+                    if (retryable && stage < 2) {
+                        if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                                || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)
+                            toast("বাংলা ভয়েস এই ফোনে তৈরি নেই, অন্য উপায়ে শুনছি…");
+                        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                            if (gen == voiceGen) listenStage(stage + 1);
+                        }, 450);
+                    } else if (retryable && stage == 2) {
+                        // last resort: system voice UI (Google app) via activity
+                        try {
+                            Intent vi = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                            vi.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                            vi.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD");
+                            vi.putExtra(RecognizerIntent.EXTRA_PROMPT, "অঙ্কটা বলুন · Say the problem");
+                            startActivityForResult(vi, REQ_VOICE);
+                        } catch (Throwable t) {
+                            toast("ভয়েস এই ফোনে চালু করা গেল না (error " + error + ")। বাংলা অফলাইন প্যাক নামালে অফলাইনে চলবে: Settings → Voice input → Offline speech recognition → বাংলা। আপাতত লিখে বা ছবিতে দিন।");
+                        }
+                    } else if (error == SpeechRecognizer.ERROR_NO_MATCH
+                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        toast("কিছু বোঝা যায়নি। আবার স্পষ্ট করে, কাছে থেকে বলুন।");
                     } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                         toast("মাইক্রোফোনের অনুমতি লাগবে।");
+                    } else if (error == SpeechRecognizer.ERROR_AUDIO) {
+                        toast("মাইক্রোফোনে সমস্যা (error " + error + ")। অন্য অ্যাপ মাইক ব্যবহার করছে কিনা দেখুন।");
                     } else {
                         toast("ভয়েস কাজ করেনি (error " + error + ")। লিখে বা ছবি তুলে দিন।");
                     }
@@ -2407,50 +2628,54 @@ public class MainActivity extends Activity {
             });
             recognizer.startListening(i);
         } catch (Throwable e) {
-            toast("ভয়েস চালু করা গেল না। লিখে বা ছবি তুলে অঙ্ক দিন।");
-        }
-    }
-    void showVoicePackHelp() {
-        String msg = "এই ফোনে বাংলা অফলাইন ভয়েস প্যাক এখনো নেই, তাই আপাতত English-এ শোনা হচ্ছে।\n\n"
-            + "অফলাইনে বাংলায় বলতে চাইলে একবার অনলাইন হয়ে ডাউনলোড করুন:\n"
-            + "Settings → General management / System → Language & input → Voice input (Google) → Offline speech recognition → বাংলা (বাংলাদেশ) ডাউনলোড।\n\n"
-            + "একবার নামালে তারপর ইন্টারনেট ছাড়াই বাংলায় অঙ্ক বলা যাবে।";
-        new AlertDialog.Builder(this)
-            .setTitle("বাংলা অফলাইন ভয়েস প্যাক")
-            .setMessage(msg)
-            .setPositiveButton("বুঝেছি", null)
-            .show();
-        if (Build.VERSION.SDK_INT >= 33) {
-            try {
-                Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD");
-                SpeechRecognizer sr = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
-                sr.triggerModelDownload(i);
-            } catch (Throwable ignored) {}
+            destroyRecognizer();
+            if (stage < 2) new Handler(Looper.getMainLooper())
+                .postDelayed(() -> listenStage(stage + 1), 450);
+            else showRealError("ভয়েস চালু করা গেল না", e);
         }
     }
     @Override public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
         super.onRequestPermissionsResult(req, perms, grants);
-        if (req == REQ_AUDIO && grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) startVoice();
+        if (req == REQ_AUDIO && grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED)
+            new Handler(Looper.getMainLooper()).postDelayed(this::startVoice, 350);
         else if (req == REQ_AUDIO) toast("মাইক্রোফোনের অনুমতি ছাড়া ভয়েস চলবে না। লিখে/ছবিতে অঙ্ক দিন।");
         if (req == REQ_CAM_PERM && grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) startCamera();
     }
 
     // ================= PHOTO / OCR (bundled ML Kit, fully offline) =================
+    // Camera: FileProvider cache file (MediaStore insert + EXTRA_OUTPUT was
+    // refused by camera apps under scoped storage -> "camera could not open").
+    // OCR: MlKit.initialize() throws IllegalStateException on the SECOND call
+    // ("already initialized") — 1.1.1 called it every time, so OCR worked at
+    // most once per app run. Now: initialize exactly once, reuse one client.
     void startCamera() {
         try {
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.Images.Media.TITLE, "MathBolt problem");
-            values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-            cameraUri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
             Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-            if (cameraUri != null) {
-                i.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
-                i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (i.resolveActivity(getPackageManager()) == null) {
+                toast("এই ফোনে ক্যামেরা অ্যাপ পাওয়া যায়নি। গ্যালারি থেকে ছবি দিন।");
+                return;
+            }
+            java.io.File dir = new java.io.File(getCacheDir(), "camera");
+            if (!dir.exists()) dir.mkdirs();
+            cameraFile = new java.io.File(dir, "problem_" + System.currentTimeMillis() + ".jpg");
+            cameraUri = androidx.core.content.FileProvider.getUriForFile(
+                this, "com.shahriar.mathbolt.fileprovider", cameraFile);
+            i.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
+            i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            for (android.content.pm.ResolveInfo ri : getPackageManager()
+                    .queryIntentActivities(i, PackageManager.MATCH_DEFAULT_ONLY)) {
+                grantUriPermission(ri.activityInfo.packageName, cameraUri,
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             }
             startActivityForResult(i, REQ_CAMERA);
         } catch (Throwable e) {
-            toast("ক্যামেরা খোলা গেল না। গ্যালারি থেকে ছবি দিন।");
+            // fallback: thumbnail capture without EXTRA_OUTPUT
+            try {
+                cameraUri = null; cameraFile = null;
+                startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE), REQ_CAMERA);
+            } catch (Throwable e2) {
+                showRealError("ক্যামেরা খোলা গেল না", e2);
+            }
         }
     }
     void startGallery() {
@@ -2459,11 +2684,56 @@ public class MainActivity extends Activity {
             i.setType("image/*");
             startActivityForResult(i, REQ_GALLERY);
         } catch (Throwable e) {
-            toast("গ্যালারি খোলা গেল না। ছবি তুলে বা লিখে অঙ্ক দিন।");
+            try {
+                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                i.setType("image/*");
+                startActivityForResult(i, REQ_GALLERY);
+            } catch (Throwable e2) { showRealError("গ্যালারি খোলা গেল না", e2); }
         }
+    }
+    Bitmap decodeUri(Uri uri) throws Exception {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            BitmapFactory.decodeStream(in, null, bounds);
+        }
+        int sample = 1;
+        while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) sample *= 2;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        Bitmap bmp;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            bmp = BitmapFactory.decodeStream(in, null, opts);
+        }
+        if (bmp == null) return null;
+        // apply EXIF rotation so sideways photos OCR correctly
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            androidx.exifinterface.media.ExifInterface ex =
+                new androidx.exifinterface.media.ExifInterface(in);
+            int o = ex.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL);
+            int deg = o == androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90 ? 90
+                : o == androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_180 ? 180
+                : o == androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_270 ? 270 : 0;
+            if (deg != 0) {
+                Matrix m = new Matrix(); m.postRotate(deg);
+                bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+            }
+        } catch (Throwable ignored) {}
+        return bmp;
     }
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_VOICE) {
+            if (res == RESULT_OK && data != null) {
+                ArrayList<String> list = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                if (list != null && !list.isEmpty()) {
+                    problemInput.setText(Solver.cleanSpoken(list.get(0)));
+                    toast("শুনেছি: " + list.get(0) + "\nঠিক আছে কিনা দেখে সমাধান চাপুন।");
+                } else toast("কিছু শোনা যায়নি। আবার বলুন।");
+            }
+            return;
+        }
         if (res != RESULT_OK) return;
         Uri uri = null;
         if (req == REQ_CAMERA) uri = cameraUri;
@@ -2474,44 +2744,50 @@ public class MainActivity extends Activity {
         }
         if (uri == null) { toast("ছবি পাওয়া যায়নি।"); return; }
         try {
-            Bitmap bmp = MediaStore.Images.Media.getBitmap(getContentResolver(), uri);
+            Bitmap bmp = decodeUri(uri);
             if (bmp == null) { toast("ছবি পড়া গেল না। আবার চেষ্টা করুন।"); return; }
-            // downscale huge photos for speed/memory, keep OCR quality
-            int max = 2048;
-            if (bmp.getWidth() > max || bmp.getHeight() > max) {
-                float scale = Math.min((float) max / bmp.getWidth(), (float) max / bmp.getHeight());
-                bmp = Bitmap.createScaledBitmap(bmp, (int) (bmp.getWidth() * scale), (int) (bmp.getHeight() * scale), true);
-            }
             runOcr(bmp);
         } catch (Throwable e) {
-            toast("ছবি পড়া গেল না। আবার চেষ্টা করুন।");
+            showRealError("ছবি পড়া গেল না", e);
         }
+    }
+    synchronized TextRecognizer ocr() {
+        if (!mlKitReady) {
+            try {
+                com.google.mlkit.common.MlKit.initialize(getApplicationContext());
+            } catch (IllegalStateException already) {
+                // already initialized earlier in this process: fine, reuse
+                if (!String.valueOf(already.getMessage()).contains("already")) throw already;
+            }
+            mlKitReady = true;
+        }
+        if (ocrClient == null)
+            ocrClient = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+        return ocrClient;
     }
     void runOcr(Bitmap bmp) {
         toast("ছবি পড়া হচ্ছে (অফলাইন OCR)…");
         try {
-            com.google.mlkit.common.MlKit.initialize(getApplicationContext());
             InputImage image = InputImage.fromBitmap(bmp, 0);
-            TextRecognizer recognizerOcr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-            recognizerOcr.process(image)
+            ocr().process(image)
                 .addOnSuccessListener(text -> {
                     String raw = text.getText().trim();
                     if (raw.isEmpty()) {
                         toast("ছবিতে লেখা পাওয়া যায়নি। আলোতে, সোজা করে, কাছ থেকে ছবি তুলুন। হাতে লেখা অঙ্ক OCR-এ ভুল হতে পারে।");
                         return;
                     }
-                    String cleaned = Solver.cleanSpoken(raw.replace("\n", " "));
-                    problemInput.setText(cleaned);
-                    new AlertDialog.Builder(this)
-                        .setTitle("ছবি থেকে যা পড়েছি")
-                        .setMessage(raw + "\n\n→ " + cleaned + "\n\nঠিক আছে কিনা যাচাই করে প্রয়োজনে ঠিক করে তারপর সমাধান চাপুন। ভুল পড়লে উত্তরও ভুল হবে — তাই এই যাচাই জরুরি।")
-                        .setPositiveButton("ঠিক আছে, সমাধান", (d, w) -> doSolve())
-                        .setNegativeButton("আগে ঠিক করি", null)
-                        .show();
+                    java.util.List<String> segs = Solver.problemSegments(raw);
+                    if (segs.isEmpty()) {
+                        new AlertDialog.Builder(this).setTitle("ছবিতে প্রশ্ন পাওয়া যায়নি")
+                            .setMessage("ছবির লেখা থেকে কোনো অঙ্ক/প্রশ্ন আলাদা করা গেল না, তাই এলোমেলো লেখা বাক্সে বসানো হয়নি। আলোতে, সোজা করে, শুধু প্রশ্নটা কাছ থেকে ছবি তুলুন।")
+                            .setPositiveButton("বুঝেছি", null).show();
+                        return;
+                    }
+                    showQuestionList(segs);
                 })
-                .addOnFailureListener(e -> toast("OCR ব্যর্থ হয়েছে। ছবি আবার তুলুন বা লিখে দিন।"));
+                .addOnFailureListener(e -> showRealError("OCR ব্যর্থ হয়েছে", e));
         } catch (Throwable t) {
-            toast("OCR চালু করা গেল না। লিখে অঙ্ক দিন।");
+            showRealError("OCR চালু করা গেল না", t);
         }
     }
 
@@ -2616,6 +2892,11 @@ public class MainActivity extends Activity {
         page.addView(modeRow);
 
         page.addView(tv("\nঅনলাইন AI key (নিজের, ফ্রি)", 15, ACCENT, true));
+        Button keyLink = btn("🔗 ফ্রি API key নিন · aistudio.google.com/apikey", ACCENT, 0xFF1A1200, 15);
+        LinearLayout.LayoutParams klp = lp(-1, -2, 0); klp.topMargin = dp(8); klp.bottomMargin = dp(8);
+        keyLink.setOnClickListener(v -> openApiKeyPage());
+        page.addView(keyLink, klp);
+        page.addView(tv("ধাপ: ১) উপরের লিংকে চাপ দিন → ২) Google অ্যাকাউন্টে সাইন ইন → ৩) Create API key → ৪) key কপি করে নিচের বাক্সে বসান → ৫) সংরক্ষণ Save → ৬) সংযোগ পরীক্ষা Test। key কারো সঙ্গে ভাগ করবেন না, চ্যাটে পাঠাবেন না।", 13, INK, false));
         page.addView(tv(Online.keyHelp(true), 13, MUTED, false));
         String[] providers = {"gemini", "openai"};
         LinearLayout provRow = row();
@@ -2700,7 +2981,7 @@ public class MainActivity extends Activity {
         page.addView(tv("\nসততার কথা · Honest limits", 15, ACCENT, true));
         page.addView(tv("কোনো অ্যাপই \"কখনো ভুল হবে না\" গ্যারান্টি দিতে পারে না। MathBolt-এর সুরক্ষা হলো যাচাই ব্যবস্থা: প্রতিটি উত্তর দ্বিতীয় পদ্ধতিতে মেলানো হয়; মিললে \"✓ যাচাইকৃত\", মেলানো না গেলে \"যাচাই করা যায়নি\", দুই পদ্ধতি আলাদা হলে দুটোই দেখিয়ে সতর্ক করা হয়। প্রমাণ ও জটিল শব্দ-অঙ্কে Online মোড সাহায্য করে, কিন্তু সেখানেও একই যাচাই-দরজা। ছবি/ভয়েসে পড়া অঙ্ক সবসময় নিজে যাচাই করে নিন।",
             13, MUTED, false));
-        page.addView(tv("\nMathBolt v1.1.0 — Engineered for Shahriar ⚡", 12, MUTED, false));
+        page.addView(tv("\nMathBolt v1.1.2 — Engineered for Shahriar ⚡", 12, MUTED, false));
 
         sv.addView(page);
         settingsDialog = new AlertDialog.Builder(this).setView(sv).create();
@@ -2713,7 +2994,9 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        if (recognizer != null) recognizer.destroy();
+        voiceGen++;
+        if (recognizer != null) { try { recognizer.destroy(); } catch (Throwable ignored) {} recognizer = null; }
+        if (ocrClient != null) { try { ocrClient.close(); } catch (Throwable ignored) {} ocrClient = null; }
         super.onDestroy();
     }
 }

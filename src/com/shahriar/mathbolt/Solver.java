@@ -20,6 +20,78 @@ public class Solver {
         return false;
     }
 
+    /** OCR cleanup: drop noise lines (no letter/digit/Bangla), collapse space. */
+    public static String cleanOcrText(String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String line : raw.split("\\n")) {
+            String t = line.trim();
+            if (t.length() < 2) continue;
+            boolean meaningful = false;
+            for (char c : t.toCharArray())
+                if (Character.isLetterOrDigit(c) || (c >= 'ঀ' && c <= 'ॿ')) { meaningful = true; break; }
+            if (!meaningful) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(t);
+        }
+        return sb.toString().replaceAll("\\s+", " ").trim();
+    }
+
+    /** Candidate single questions inside multi-question / OCR text, in
+     *  reading order. Splits on 1. 2. 3. / ১. ২. / (a) (b) / ক) খ) গ) /
+     *  a) b) markers and line breaks; drops page headers and noise so only
+     *  the questions themselves remain. Continuation lines merge into the
+     *  previous question. */
+    public static java.util.List<String> problemSegments(String raw) {
+        java.util.List<String> out = new ArrayList<>();
+        if (raw == null) return out;
+        String text = raw;
+        // markers -> newline (marker itself removed; order preserved)
+        text = text.replaceAll("(?m)^\\s*\\(?[0-9\u09E6-\u09EF]{1,2}[.)]\\s+", "\n");
+        text = text.replaceAll("\\s+\\(?[0-9]{1,2}[.)]\\s+(?=[A-Za-z\u0980-\u09FF(])", "\n");
+        text = text.replaceAll("(?m)^\\s*\\(\\s*[a-zA-Z\u0995-\u09B9]\\s*\\)\\s*", "\n");
+        text = text.replaceAll("\\s+\\(\\s*[a-zA-Z]\\s*\\)\\s+(?=[A-Za-z\u0980-\u09FF(0-9])", "\n");
+        text = text.replaceAll("(?m)^\\s*[\u0995\u0996\u0997\u0998\u0999\u099A\u099B\u099C\u099D\u099E\u099F\u09A0\u09A1\u09A2\u09A3\u09A4\u09A5\u09A6\u09A7\u09A8\u09AA\u09AB\u09AC\u09AD\u09AE\u09AF\u09B0\u09B2\u09B6\u09B7\u09B8\u09B9][.)]\\s+", "\n");
+        text = text.replaceAll("(?m)^\\s*[a-z][.)]\\s+", "\n");
+        for (String part : text.split("[\\n;]+")) {
+            String t = cleanOcrText(part);
+            if (t.length() < 3 || t.length() > 400) continue;
+            String low = t.toLowerCase();
+            // page headers / furniture, not questions
+            if ((low.startsWith("chapter") || low.startsWith("page") || low.startsWith("exercise")
+                    || t.startsWith("\u0985\u09A7\u09CD\u09AF\u09BE\u09AF\u09BC") || t.startsWith("\u09AA\u09C3\u09B7\u09CD\u09A0\u09BE")
+                    || t.startsWith("\u0985\u09A8\u09C1\u09B6\u09C0\u09B2\u09A8\u09C0"))
+                    && !t.contains("=") && !t.contains("?")) continue;
+            boolean hasDigit = t.matches(".*[0-9\u09E6-\u09EF].*");
+            boolean hasMath = t.matches("(?i).*(=|\\+|\\*|/|\\^|sqrt|sin|cos|tan|log|ln|ph|solve|find|calculate|prove).*")
+                || t.contains("\u09B8\u09AE\u09BE\u09A7\u09BE\u09A8") || t.contains("\u09AE\u09BE\u09A8")
+                || t.contains("\u09A8\u09BF\u09B0\u09CD\u09A3\u09AF\u09BC") || t.contains("\u0995\u09A4")
+                || t.contains("?") || t.contains("\u09F7");
+            if (hasDigit || hasMath) {
+                out.add(t);
+            } else if (!out.isEmpty() && t.length() > 8) {
+                // continuation line of the previous question
+                int last = out.size() - 1;
+                out.set(last, out.get(last) + " " + t);
+            }
+            if (out.size() >= 30) break;
+        }
+        return out;
+    }
+
+    /** True when input is a whole page / garbage dump, not one problem.
+     *  Such input must never be "solved" by grabbing a random fragment. */
+    public static boolean isGarbageInput(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        if (t.length() > 500) return true;
+        int lines = t.split("\\n").length;
+        if (lines > 6) return true;
+        if (t.split("\\s+").length > 80) return true;
+        if (problemSegments(t).size() >= 4 && t.length() > 220) return true;
+        return false;
+    }
+
     /** Clean voice transcript / OCR text into solver input. */
     public static String cleanSpoken(String s) {
         if (s == null) return "";

@@ -8,3 +8,5 @@
 -keepattributes Signature,Exceptions,InnerClasses,EnclosingMethod,*Annotation*
 # NOTE: do NOT keep androidx.startup/emoji2/lifecycle-process: unused, and
 # their missing deps (androidx.tracing, DefaultLifecycleObserver) crashed 1.1.0 launch.
+-keep class androidx.core.content.FileProvider { *; }
+-keep class androidx.exifinterface.** { *; }

@@ -1,6 +1,6 @@
 # MathBolt ⚡ — BUET Math / Physics / Chemistry Solver
 
-**Version 1.1.1** · Android 8.0+ (minSdk 26) · Whole direct-install APK (not split) · **Completely free and unlimited — no premium, no paywall, no usage cap, nothing locked.**
+**Version 1.1.2** · Android 8.0+ (minSdk 26) · Whole direct-install APK (not split) · **Completely free and unlimited — no premium, no paywall, no usage cap, nothing locked.**
 
 MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission level — by **typing, voice, or photo** — with step-by-step solutions. It works **fully offline** on the phone itself, and also has an **online mode** for hard word problems and proofs. **Bangla and English run together with no language selection**: however you type or speak (Bangla script, English, Roman Bangla, or mixed), it understands and answers in that language automatically.
 
@@ -30,6 +30,7 @@ MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission
 - [Statistics, triangle solver, number theory](#statistics-triangle-solver-number-theory)
 - [History, favorites, themes, sharing](#history-favorites-themes-sharing)
 - [Online mode setup (your own free key)](#online-mode-setup-your-own-free-key)
+- [What's new in 1.1.2](#whats-new-in-112--photovoicecamera-fixed-questions-extracted-cleanly)
 - [What's new in 1.1.1](#whats-new-in-111--launch-crash-fixed)
 - [What's new in 1.1.0](#whats-new-in-110)
 - [Honest limits](#honest-limits)
@@ -39,7 +40,7 @@ MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission
 ---
 
 ## Install
-1. Open the [latest release](../../releases/latest) and download `MathBolt-1.1.1.apk` (about 14 MB).
+1. Open the [latest release](../../releases/latest) and download `MathBolt-1.1.2.apk` (about 14 MB).
 2. Tap the downloaded file. If Android asks, allow **Install unknown apps** for your browser/file manager (this is normal for direct APK installs outside Play Store).
 3. Tap **Install**, then **Open**. No account, no sign-up, nothing to pay.
 4. Updating: install the newer APK over the old one — your history, favorites and settings stay.
@@ -163,6 +164,15 @@ Online mode uses **your own** API key — no secret is embedded in the APK, and 
 4. Set the header mode to **Auto** or **Online**. Never share your key with anyone; it stays on your device.
 Note: the free tier of the AI provider has its own daily quota; if it is exhausted the app says so and offline mode keeps working.
 
+## What's new in 1.1.2 — photo/voice/camera fixed, questions extracted cleanly
+- **Photo OCR now extracts ONLY the question(s).** A photo with many questions is segmented in reading order (1. 2. 3., ১. ২., (a) (b), ক) খ) গ), line breaks); page headers/noise are dropped. Questions appear as an editable list — tap **Solve this question**, **Next question →**, or **Solve all in order**; each answer is shown under its own question. Raw OCR garbage never fills the input box, and a whole-page/garbage input is refused with a picker instead of solving a random fragment. Input box has a ✕ clear button.
+- **OCR fixed:** `MlKit.initialize()` throws on the second call ("already initialized") — 1.1.1 called it every time, so OCR worked at most once per app run. Now initialized exactly once, one reused client, EXIF rotation applied, real error shown if it ever fails.
+- **Camera fixed:** capture now uses a FileProvider cache file with URI grants (MediaStore insert + EXTRA_OUTPUT was refused by camera apps under scoped storage). Thumbnail fallback included; no CAMERA permission needed.
+- **Voice fixed (error 5 / ERROR_CLIENT):** stale callbacks from destroyed recognizers are ignored, recognizer is cancelled/destroyed/recreated between attempts, staged fallback on-device Bangla → regular Bangla → English → system voice UI, with specific honest messages.
+- **UI clipping fixed:** auto-sizing single-line labels, wrap-content button heights, smaller nav labels — subject chips, bottom nav, calculator keys (cos/tan/INV/MC/nCr/nPr/ANS), Try chips and headings no longer clip at large font scales.
+- **Mode/API key:** default mode is Auto; Online cannot be selected from the header without a key (a dialog explains and links out). Settings has a prominent tappable **https://aistudio.google.com/apikey** button with Bangla step-by-step instructions.
+- 143/143 unit tests pass (8 new: OCR cleanup, segmentation incl. Bangla letters and (a)(b)(c), header dropping, garbage refusal).
+
 ## What's new in 1.1.1 — launch crash fixed
 - **Fixed the black-screen crash on launch in 1.1.0.** Root cause: the app declared AndroidX Startup's `InitializationProvider`, whose code calls `androidx.tracing.Trace` — a class that was not bundled in the APK — so the process died with `NoClassDefFoundError` before the first screen. EmojiCompat/lifecycle initializers had the same class of problem (missing `DefaultLifecycleObserver` and emoji flatbuffer classes, the latter because the build ignored jars nested inside AARs).
 - The unused startup/emoji/lifecycle-process libraries are removed, ML Kit now initializes lazily on first photo use (a photo/OCR failure can never block app launch), and startup errors are shown honestly on screen instead of a black screen.
@@ -176,7 +186,7 @@ Note: the free tier of the AI provider has its own daily quota; if it is exhaust
 - Graphing expanded: implicit, polar, parametric, inequality shading, multiple curves, intersections, trace, tangent, parameter sliders, graph image share, natural graph commands.
 - Notation input: `d/dx sinx`, `∫`, `lim`, `Σ` and all common written forms.
 - Best-app premium-style features, free: multiple methods, why-steps, practice problems, exact + high-precision modes, statistics, triangle solver, number theory, 5 themes, solution image/LaTeX export.
-- 135/135 unit tests pass (calculator, solver, physics/chemistry, conversion exactness and round-trips, constants, all 404 formula inserts, graphing, notation, online cross-check conflict handling).
+- 135/143 unit tests pass (calculator, solver, physics/chemistry, conversion exactness and round-trips, constants, all 404 formula inserts, graphing, notation, online cross-check conflict handling).
 
 ## Honest limits
 - **Not yet phone-tested by the developer** in the build environment (no device/emulator there) — voice, camera OCR and sliders need a real-phone check; please report problems.
@@ -187,12 +197,12 @@ Note: the free tier of the AI provider has its own daily quota; if it is exhaust
 - Deferred (not in this version, no fake buttons): 3D graphing, full interactive geometry construction, double integrals, cloud sync/accounts, video explanations.
 
 ## Build from source
-Manual build, no Gradle: `./build.sh` runs the unit tests, then javac → R8 shrink → aapt2 → zipalign → apksigner, producing `build/MathBolt-1.1.1.apk`.
+Manual build, no Gradle: `./build.sh` runs the unit tests, then javac → R8 shrink → aapt2 → zipalign → apksigner, producing `build/MathBolt-1.1.2.apk`.
 - Needs JDK 17 and Android SDK 34 (build-tools 34.0.0). Point `JAVA_HOME` / `ANDROID_HOME` at yours (defaults: `~/workspace/toolchain/jdk` and `~/workspace/toolchain/android-sdk`).
 - Third-party libraries (ML Kit text recognition + AndroidX/support AARs/JARs) live in `libs/` and are **not** in this repository (binaries); see [libs/README.md](libs/README.md) for the exact list and where to download each from Google Maven / Maven Central. The debug keystore is generated by `build.sh` if missing and is not committed.
 
 ## Tests
-`tests/TestMain.java` — 135 unit tests covering the calculator, equation/calculus solver, physics and chemistry templates, unit-conversion exactness and round-trips, constant values, all 404 formula inserts, graphing (implicit circle, intersections, polar/parametric/inequality), notation variants, Bangla/Roman-Bangla/mixed parsing, and the online cross-check (a disagreeing online answer must show Conflict, never Verified). They run automatically at the start of `./build.sh`.
+`tests/TestMain.java` — 143 unit tests covering the calculator, equation/calculus solver, physics and chemistry templates, unit-conversion exactness and round-trips, constant values, all 404 formula inserts, graphing (implicit circle, intersections, polar/parametric/inequality), notation variants, Bangla/Roman-Bangla/mixed parsing, and the online cross-check (a disagreeing online answer must show Conflict, never Verified). They run automatically at the start of `./build.sh`.
 
 ---
 

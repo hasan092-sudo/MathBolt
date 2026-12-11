@@ -340,6 +340,31 @@ public class TestMain {
         check("session vars+functions", sessOut != null && sessOut.contains("20"), "" + sessOut);
         check("latex export", MathExtras.toLatex("x^2+1/2").contains("^"), MathExtras.toLatex("x^2+1/2"));
 
+        // v1.1.2 garbage/OCR guards
+        check("ocr clean drops noise", Solver.cleanOcrText("@@@\nx^2-5x+6=0\n|").contains("x^2-5x+6=0"),
+            Solver.cleanOcrText("@@@\nx^2-5x+6=0\n|"));
+        check("segments split problems", Solver.problemSegments("1. x+2=5\n2. pH of 0.01 M HCl\n3. 2x=8").size() >= 3,
+            "" + Solver.problemSegments("1. x+2=5\n2. pH of 0.01 M HCl\n3. 2x=8"));
+        check("garbage page refused", Solver.isGarbageInput(
+            "chapter 5 page 120 exercise 1. x+2=5 2. y-3=7 3. pH of 0.1 M HCl 4. u=10 a=2 t=5 "
+            + "5. integrate x dx 6. sin 30 degrees value find out and also explain everything in detail "
+            + "with all the steps and the theory behind it and the history of the topic and more text here "
+            + "to make this a whole photographed page instead of a single problem for the solver to answer"),
+            "");
+        check("normal problem not garbage", !Solver.isGarbageInput("solve x^2-5x+6=0"), "");
+        check("single ocr problem one segment", Solver.problemSegments("pH of 0.01 M HCl").size() == 1, "");
+
+        check("segments bangla letters", Solver.problemSegments(
+            "ক) x+2=5\nখ) 2x=8\nগ) pH of 0.01 M HCl").size() == 3,
+            "" + Solver.problemSegments("ক) x+2=5\nখ) 2x=8\nগ) pH of 0.01 M HCl"));
+        check("segments a b c", Solver.problemSegments(
+            "(a) solve x+1=3 (b) solve y-2=4 (c) 3z=9").size() == 3,
+            "" + Solver.problemSegments("(a) solve x+1=3 (b) solve y-2=4 (c) 3z=9"));
+        check("segments drop header keep order", Solver.problemSegments(
+            "Chapter 5\n1. x+2=5\n2. 2x=8").toString().contains("x+2=5")
+            && Solver.problemSegments("Chapter 5\n1. x+2=5\n2. 2x=8").size() == 2,
+            "" + Solver.problemSegments("Chapter 5\n1. x+2=5\n2. 2x=8"));
+
         System.out.println("\n==== " + pass + " passed, " + fail + " failed ====");
         if (fail > 0) System.exit(1);
     }
