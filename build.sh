@@ -15,7 +15,7 @@ javac -encoding UTF-8 -cp "$AJAR" -d "$OUT/test-classes" \
   src/com/shahriar/mathbolt/PhysicsChem.java src/com/shahriar/mathbolt/Solver.java \
   src/com/shahriar/mathbolt/Formulas.java src/com/shahriar/mathbolt/Online.java \
   src/com/shahriar/mathbolt/Units.java src/com/shahriar/mathbolt/Constants.java \
-  src/com/shahriar/mathbolt/GraphEngine.java src/com/shahriar/mathbolt/MathExtras.java tests/TestMain.java
+  src/com/shahriar/mathbolt/OcrQuality.java src/com/shahriar/mathbolt/GraphEngine.java src/com/shahriar/mathbolt/MathExtras.java tests/TestMain.java
 java -cp "$OUT/test-classes:$AJAR" TestMain > "$OUT/tests.txt"; tail -3 "$OUT/tests.txt"
 
 echo "== unpack ML Kit / AndroidX AARs =="
@@ -39,6 +39,8 @@ done
 for jar in libs/*.jar; do CP="$CP:$jar"; done
 echo "classpath jars: $(echo "$CP" | tr ':' '\n' | wc -l)"
 
+mkdir -p "$OUT/assets/tessdata"
+cp libs/tessdata/ben.traineddata libs/tessdata/eng.traineddata "$OUT/assets/tessdata/"
 echo "== resources =="
 "$BT/aapt2" compile --dir res -o "$OUT/res-app.zip"
 RES_ZIPS="$OUT/res-app.zip"
@@ -79,6 +81,8 @@ cd "$OUT/dex" && zip -q ../mathbolt-unsigned.apk classes*.dex && cd ../..
 for abi in arm64-v8a armeabi-v7a x86_64; do
   mkdir -p "$OUT/lib/$abi"
   cp "$OUT/aar/text-recognition-bundled-common-17.0.0/jni/$abi/"*.so "$OUT/lib/$abi/"
+  # Tesseract (ben+eng OCR) native libs
+  cp "$OUT/aar/tesseract4android-4.8.0/jni/$abi/"*.so "$OUT/lib/$abi/"
 done
 cd "$OUT" && zip -q -r mathbolt-unsigned.apk lib && cd ..
 "$BT/zipalign" -f 4 "$OUT/mathbolt-unsigned.apk" "$OUT/mathbolt-aligned.apk"
@@ -88,9 +92,9 @@ if [ ! -f debug.keystore ]; then
     -dname "CN=MathBolt Debug,O=Shahriar,C=BD"
 fi
 "$BT/apksigner" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android \
-  --out "$OUT/MathBolt-1.2.0.apk" "$OUT/mathbolt-aligned.apk"
-"$BT/apksigner" verify --verbose "$OUT/MathBolt-1.2.0.apk" > "$OUT/sign-verify.txt"; head -5 "$OUT/sign-verify.txt"
-"$BT/aapt" dump badging "$OUT/MathBolt-1.2.0.apk" > "$OUT/badging.txt"; head -8 "$OUT/badging.txt"
-ls -lh "$OUT/MathBolt-1.2.0.apk"
+  --out "$OUT/MathBolt-1.3.0.apk" "$OUT/mathbolt-aligned.apk"
+"$BT/apksigner" verify --verbose "$OUT/MathBolt-1.3.0.apk" > "$OUT/sign-verify.txt"; head -5 "$OUT/sign-verify.txt"
+"$BT/aapt" dump badging "$OUT/MathBolt-1.3.0.apk" > "$OUT/badging.txt"; head -8 "$OUT/badging.txt"
+ls -lh "$OUT/MathBolt-1.3.0.apk"
 echo "== verify APK (components, missing classes, native libs) =="
-python3 verify_apk.py "$OUT/MathBolt-1.2.0.apk"
+python3 verify_apk.py "$OUT/MathBolt-1.3.0.apk"

@@ -377,6 +377,54 @@ public class TestMain {
         java.util.List<String> segs120 = Solver.problemSegments("1. solve x^2-5x+6=0\n2. 2x+3=7\n3. pH of 0.01 M HCl");
         check("q segments 3 in order", segs120.size() == 3 && segs120.get(0).contains("x^2") && segs120.get(2).contains("pH"), segs120.toString());
 
+
+        // --- v1.3.0 OCR quality: dense-page fragments must never card/solve ---
+        String denseGarbage = "20 L\n4A A1iK* 9A\nQA (a1tf¢ 188.00 g/mol) 0.95\nY49+\n0.1\ntf QA zz";
+        check("dense garbage no cards", OcrQuality.segmentText(denseGarbage).isEmpty(),
+            OcrQuality.segmentText(denseGarbage).toString());
+        check("fragment 20 L", OcrQuality.isFragment("20 L"), "");
+        check("fragment Y49+", OcrQuality.isFragment("Y49+"), "");
+        check("fragment gibberish", !OcrQuality.isSolvable("4A A1iK* 9A"), "");
+        check("real question solvable", OcrQuality.isSolvable(
+            "0.01 M HCl দ্রবণের pH কত?"), "" + OcrQuality.qualityScore("0.01 M HCl দ্রবণের pH কত?"));
+        check("real english solvable", OcrQuality.isSolvable(
+            "Calculate the pH of 0.01 M HCl solution"), "");
+        check("short equation solvable", OcrQuality.isSolvable("2x+3=7"), "");
+        // continuation lines merge into one real question, fragments dropped
+        java.util.List<String> merged = OcrQuality.segmentText(
+            "রসায়ন\n1. 0.1 M CH3COOH দ্রবণের\npH নির্ণয় করো। Ka = 1.8e-5\n2. 250 mL দ্রবণে 5 g NaOH\nদ্রবীভূত থাকলে মোলারিটি কত?\nY49+");
+        check("merge continuation 2 questions", merged.size() == 2
+            && merged.get(0).contains("Ka") && merged.get(1).contains("NaOH"), merged.toString());
+        // unnumbered dense lines merge, not 30 fragment cards
+        java.util.List<String> unnum = OcrQuality.segmentText(
+            "একটি বস্তু 10 m/s বেগে চলছে\n5 সেকেন্ড পরে বেগ কত হবে\nত্বরণ 2 m/s^2");
+        check("unnumbered merges to one", unnum.size() == 1, unnum.toString());
+        check("quality good label", OcrQuality.qualityScore(
+            "Calculate the pH of 0.01 M HCl solution at 25 degrees") >= 70, "");
+        check("quality bad label", OcrQuality.qualityScore("QA a1tf 0.95 Y49") < 45, "");
+        check("vision parse numbered", OcrQuality.parseVision(
+            "1. x^2-5x+6=0 সমাধান করো\n2. 0.01 M HCl এর pH কত?").size() == 2, "");
+        check("vision parse Q style", OcrQuality.parseVision(
+            "Q1: solve 2x+3=7 for x\nQ2: find the value of sin 30 degrees").size() == 2, "");
+        // 30-card layout data: segmentation caps and keeps order
+        StringBuilder many = new StringBuilder();
+        for (int i = 1; i <= 30; i++) many.append(i).append(". solve x+").append(i).append("=10 for x\n");
+        java.util.List<String> thirty = OcrQuality.segmentText(many.toString());
+        check("30 questions in order", thirty.size() == 30
+            && thirty.get(0).contains("x+1") && thirty.get(29).contains("x+30"), "" + thirty.size());
+        check("overall quality garbage low", OcrQuality.overallQuality(
+            OcrQuality.segmentText(denseGarbage)) == 0, "");
+
+
+        // --- mixed Bangla+English OCR output parsing ---
+        java.util.List<String> mixedOcr = OcrQuality.segmentText(
+            "1. 0.01 M HCl solution এর pH কত?\n2. একটি projectile এর initial velocity 20 m/s হলে\nmaximum height নির্ণয় করো। g = 9.8 m/s^2");
+        check("mixed bn-en 2 questions", mixedOcr.size() == 2
+            && mixedOcr.get(0).contains("HCl") && mixedOcr.get(1).contains("projectile"), mixedOcr.toString());
+        check("mixed solvable quality", OcrQuality.isSolvable(mixedOcr.get(0))
+            && OcrQuality.isSolvable(mixedOcr.get(1)), mixedOcr.toString());
+        check("mixed solver pH", solve("0.01 M HCl solution এর pH কত?").status != Solution.Status.UNSUPPORTED,
+            solve("0.01 M HCl solution এর pH কত?").answer);
         System.out.println("\n==== " + pass + " passed, " + fail + " failed ====");
         if (fail > 0) System.exit(1);
     }

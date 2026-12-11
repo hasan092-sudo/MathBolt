@@ -10,3 +10,7 @@
 # their missing deps (androidx.tracing, DefaultLifecycleObserver) crashed 1.1.0 launch.
 -keep class androidx.core.content.FileProvider { *; }
 -keep class androidx.exifinterface.** { *; }
+
+# Tesseract JNI (ben+eng OCR) — native methods must keep names
+-keep class com.googlecode.** { *; }
+-keep class cz.adaptech.** { *; }

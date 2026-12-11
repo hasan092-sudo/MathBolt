@@ -52,3 +52,13 @@ Other:
 - failureaccess-1.0.1.jar — com.google.guava:failureaccess:1.0.1
 - javax.inject-1.jar — javax.inject:javax.inject:1
 - listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar — com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava
+
+Tesseract OCR (Bengali+English script reading, v1.3.0):
+- tesseract4android-4.8.0.aar — cz.adaptech.tesseract4android:tesseract4android:4.8.0
+  from JitPack (https://jitpack.io/cz/adaptech/tesseract4android/tesseract4android/4.8.0/tesseract4android-4.8.0.aar)
+  Apache-2.0 (Tesseract/Leptonica). Native libs for arm64-v8a/armeabi-v7a/x86_64
+  are copied into the APK by build.sh.
+- tessdata/ben.traineddata (0.86 MB) + tessdata/eng.traineddata (4.1 MB) —
+  tessdata_fast models from https://github.com/tesseract-ocr/tessdata_fast
+  (Apache-2.0), bundled into APK assets; the app can also re-download them
+  in Settings. After extraction they work fully offline.

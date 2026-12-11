@@ -1,6 +1,6 @@
 # MathBolt ⚡ — BUET Math / Physics / Chemistry Solver
 
-**Version 1.2.0** · Android 8.0+ (minSdk 26) · Whole direct-install APK (not split) · **Completely free and unlimited — no premium, no paywall, no usage cap, nothing locked.**
+**Version 1.3.0** · Android 8.0+ (minSdk 26) · Whole direct-install APK (not split) · **Completely free and unlimited — no premium, no paywall, no usage cap, nothing locked.**
 
 MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission level — by **typing, voice, or photo** — with step-by-step solutions. It works **fully offline** on the phone itself, and also has an **online mode** for hard word problems and proofs. **Bangla and English run together with no language selection**: however you type or speak (Bangla script, English, Roman Bangla, or mixed), it understands and answers in that language automatically.
 
@@ -30,6 +30,7 @@ MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission
 - [Statistics, triangle solver, number theory](#statistics-triangle-solver-number-theory)
 - [History, favorites, themes, sharing](#history-favorites-themes-sharing)
 - [Online mode setup (your own free key)](#online-mode-setup-your-own-free-key)
+- [What's new in 1.3.0](#whats-new-in-130--banglaenglish-ocr-crop-no-garbage-answers)
 - [What's new in 1.2.0](#whats-new-in-120--big-solve-box-question-cards-ocrvoice-really-fixed)
 - [What's new in 1.1.2](#whats-new-in-112--photovoicecamera-fixed-questions-extracted-cleanly)
 - [What's new in 1.1.1](#whats-new-in-111--launch-crash-fixed)
@@ -41,7 +42,7 @@ MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission
 ---
 
 ## Install
-1. Open the [latest release](../../releases/latest) and download `MathBolt-1.2.0.apk` (about 14 MB).
+1. Open the [latest release](../../releases/latest) and download `MathBolt-1.3.0.apk` (about 27 MB — includes the bundled Bangla+English OCR pack).
 2. Tap the downloaded file. If Android asks, allow **Install unknown apps** for your browser/file manager (this is normal for direct APK installs outside Play Store).
 3. Tap **Install**, then **Open**. No account, no sign-up, nothing to pay.
 4. Updating: install the newer APK over the old one — your history, favorites and settings stay.
@@ -165,6 +166,16 @@ Online mode uses **your own** API key — no secret is embedded in the APK, and 
 4. Set the header mode to **Auto** or **Online**. Never share your key with anyone; it stays on your device.
 Note: the free tier of the AI provider has its own daily quota; if it is exhausted the app says so and offline mode keeps working.
 
+## What's new in 1.3.0 — Bangla+English OCR, crop, no garbage answers
+- **Real Bengali-script OCR, offline:** ML Kit's Latin model cannot read Bengali script — dense Bangla pages came out as fragments ("20 L", "Y49+") and produced wrong answers. 1.3.0 bundles **Tesseract ben+eng** (tessdata_fast pack: ben 0.86 MB + eng 4.1 MB, Apache-2.0) inside the APK; it extracts on first photo use and then works **fully offline forever**. Settings shows pack status and can re-download/repair the pack (one-time download, then offline). Every photo is read by **both** ML Kit (tiled, full-resolution bands, geometry-merged) and Tesseract ben+eng; the better reading wins, with a Bangla bonus for the ben+eng result.
+- **Crop before reading:** after taking/picking a photo, a draggable crop box lets you select only the question area ("✂ এই অংশ পড়ো"), read the whole photo, or read online. Cropping to one or two questions is how dense pages read accurately.
+- **Online vision reading:** with Auto/Online mode + your own free Gemini/OpenAI key, "🌐 অনলাইনে পড়ো" sends the (cropped) photo to the AI to transcribe only the questions exactly (Bangla+English+math, numbered) into cards, clearly labelled "অনলাইনে পড়া". Offline OCR remains the fallback; nothing is faked.
+- **No wrong answers from garbage:** OCR lines are merged into real questions (numbered markers start a new question, other lines continue it); fragments and gibberish lines are dropped instead of becoming cards. Each card shows its reading quality (**ভালো পড়া / মাঝারি পড়া / খারাপ পড়া**). A fragment/low-quality card **cannot be solved** — it shows "⚠ প্রশ্নটা ঠিকমতো ওঠেনি" and asks for a closer photo, a crop, or a manual fix. Solve-all skips bad cards and reports how many were skipped. If overall reading quality is low, the app says so honestly and offers crop/retake/online instead of inventing questions.
+- **Card overlap fixed:** question cards no longer overlap while scrolling (nested-scroll EditText mis-measurement + fillViewport removed; edits are preserved across rebuilds).
+- **Voice pack guidance:** Settings detects on-device voice honestly and jumps to Google voice settings to download the offline Bangla+English pack once; after that, mixed Bangla-English speech works offline.
+- Higher-resolution photo decode (up to 4096px), grayscale+contrast preprocessing for OCR.
+- 169/169 unit tests pass (dense-page garbage fixtures, fragment dropping, continuation merging, mixed Bangla-English parsing, 30-question order).
+
 ## What's new in 1.2.0 — big solve box, question cards, OCR/voice really fixed
 - **Big solve box:** the solve area now takes most of the screen and scrolls. Every question is a full card — **প্রশ্ন ১, প্রশ্ন ২, প্রশ্ন ৩…** — fully visible (editable, expandable), with a live status chip on each card: **অপেক্ষা** (waiting) → **⏳ উত্তর হচ্ছে…** (solving now, card highlighted, auto-scrolled into view) → **✓ উত্তর হয়েছে** (done) or **⚠ সমস্যা** (failed). The answer renders **directly under its own question** with the matching number and color, so it is always clear which answer belongs to which question and when each is being solved. A progress header shows e.g. **৩টির মধ্যে ১টি হয়েছে**, with sticky **▶ সব পরপর** (solve all in order) and **পরেরটা →** (next) controls. A typed single problem also appears as the প্রশ্ন ১ card; photo multi-question uses the same cards.
 - **OCR fixed properly:** 1.1.2 still failed on a real phone with "MlKitContext has not been initialized" — the manual initialize-once logic was unreliable. 1.2.0 restores **ML Kit's own `MlKitInitProvider`** in the manifest (it was never the 1.1.0 launch crash — that was AndroidX Startup) **and** calls the idempotent `initializeIfNeeded()` before every OCR use, so OCR initializes at startup and can never hit the already/not-initialized trap.
@@ -206,12 +217,12 @@ Note: the free tier of the AI provider has its own daily quota; if it is exhaust
 - Deferred (not in this version, no fake buttons): 3D graphing, full interactive geometry construction, double integrals, cloud sync/accounts, video explanations.
 
 ## Build from source
-Manual build, no Gradle: `./build.sh` runs the unit tests, then javac → R8 shrink → aapt2 → zipalign → apksigner, producing `build/MathBolt-1.2.0.apk`.
+Manual build, no Gradle: `./build.sh` runs the unit tests, then javac → R8 shrink → aapt2 → zipalign → apksigner, producing `build/MathBolt-1.3.0.apk`.
 - Needs JDK 17 and Android SDK 34 (build-tools 34.0.0). Point `JAVA_HOME` / `ANDROID_HOME` at yours (defaults: `~/workspace/toolchain/jdk` and `~/workspace/toolchain/android-sdk`).
 - Third-party libraries (ML Kit text recognition + AndroidX/support AARs/JARs) live in `libs/` and are **not** in this repository (binaries); see [libs/README.md](libs/README.md) for the exact list and where to download each from Google Maven / Maven Central. The debug keystore is generated by `build.sh` if missing and is not committed.
 
 ## Tests
-`tests/TestMain.java` — 151 unit tests covering the calculator, equation/calculus solver, physics and chemistry templates, unit-conversion exactness and round-trips, constant values, all 404 formula inserts, graphing (implicit circle, intersections, polar/parametric/inequality), notation variants, Bangla/Roman-Bangla/mixed parsing, and the online cross-check (a disagreeing online answer must show Conflict, never Verified). They run automatically at the start of `./build.sh`.
+`tests/TestMain.java` — 169 unit tests covering the calculator, equation/calculus solver, physics and chemistry templates, unit-conversion exactness and round-trips, constant values, all 404 formula inserts, graphing (implicit circle, intersections, polar/parametric/inequality), notation variants, Bangla/Roman-Bangla/mixed parsing, and the online cross-check (a disagreeing online answer must show Conflict, never Verified). They run automatically at the start of `./build.sh`.
 
 ---
 

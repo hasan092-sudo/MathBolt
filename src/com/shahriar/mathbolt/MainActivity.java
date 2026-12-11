@@ -45,6 +45,8 @@ public class MainActivity extends Activity {
     static class QCard {
         int idx, status = Solver.Q_WAITING;
         String question = "";
+        int quality = 100;        // OCR reading quality 0..100 (typed = 100)
+        String source = "typed";  // typed | ocr | online-vision
         Solution sol;
         LinearLayout cardView, answerBox;
         TextView statusChip;
@@ -427,7 +429,7 @@ public class MainActivity extends Activity {
         resultBox = col();
         resultBox.setPadding(0, dp(6), 0, dp(16));
         solveScroll = new ScrollView(this);
-        solveScroll.setFillViewport(true);
+        solveScroll.setFillViewport(false); // fillViewport + rebuilt cards overlapped (v1.2.0)
         solveScroll.addView(resultBox);
         page.addView(solveScroll, lp(-1, 0, 1));
         refreshQCards();
@@ -438,6 +440,9 @@ public class MainActivity extends Activity {
 
     void refreshQCards() {
         if (resultBox == null) return;
+        // preserve in-progress edits across rebuilds
+        for (QCard qc : qCards)
+            if (qc.field != null) qc.question = qc.field.getText().toString();
         resultBox.removeAllViews();
         if (qProgress != null) {
             int done = 0;
@@ -468,7 +473,11 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        for (QCard qc : qCards) resultBox.addView(buildQCardView(qc));
+        for (QCard qc : qCards) {
+            LinearLayout.LayoutParams cp = lp(-1, -2, 0); cp.topMargin = dp(10);
+            resultBox.addView(buildQCardView(qc), cp);
+        }
+        resultBox.requestLayout();
     }
 
     View buildQCardView(final QCard qc) {
@@ -495,10 +504,21 @@ public class MainActivity extends Activity {
         qc.statusChip.setBackground(round(chipColor, 14));
         head.addView(qc.statusChip);
         card.addView(head);
+        if (!qc.source.equals("typed")) {
+            int qcol = qc.quality >= 70 ? GOOD : qc.quality >= 45 ? WARN : BAD;
+            TextView qt = tv((qc.source.equals("online-vision") ? "অনলাইনে পড়া · "
+                : qc.source.equals("ocr-ben") ? "বাংলা+English OCR · " : "ছবি থেকে পড়া · ")
+                + OcrQuality.qualityLabel(qc.quality), 12, qcol, true);
+            qt.setPadding(dp(2), dp(6), dp(2), 0);
+            card.addView(qt);
+        }
         qc.field = new EditText(this);
         qc.field.setText(qc.question);
         qc.field.setTextColor(INK); qc.field.setHintTextColor(MUTED);
-        qc.field.setTextSize(16); qc.field.setMaxLines(8);
+        qc.field.setTextSize(16);
+        qc.field.setSingleLine(false); qc.field.setMinLines(2);
+        qc.field.setMaxLines(30); qc.field.setVerticalScrollBarEnabled(false);
+        qc.field.setNestedScrollingEnabled(false); // nested scroll mis-measured card height -> overlap
         qc.field.setBackground(roundStroke(CARD2, LINE, 12));
         qc.field.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams fp = lp(-1, -2, 0); fp.topMargin = dp(8);
@@ -537,11 +557,17 @@ public class MainActivity extends Activity {
     }
 
     void showQuestionCards(java.util.List<String> questions) {
+        showQuestionCards(questions, "ocr");
+    }
+    void showQuestionCards(java.util.List<String> questions, String source) {
         qCards.clear();
         for (int i = 0; i < questions.size(); i++) {
             QCard qc = new QCard();
             qc.idx = i;
+            qc.source = source;
             qc.question = Solver.cleanSpoken(questions.get(i));
+            qc.quality = source.equals("typed") ? 100
+                : OcrQuality.qualityScore(questions.get(i));
             qCards.add(qc);
         }
         if (tab != 0) showTab(0); else refreshQCards();
@@ -549,10 +575,22 @@ public class MainActivity extends Activity {
         toast(Solver.bnNum(qCards.size()) + "টি প্রশ্ন পাওয়া গেছে — যেটার উত্তর চান সেটায় চাপুন, বা ▶ সব পরপর।");
     }
 
+    int solveAllSkipped = 0;
     void solveAllCards(int idx) {
-        if (idx >= qCards.size()) { toast("সব প্রশ্নের সমাধান শেষ ✓"); return; }
+        if (idx == 0) solveAllSkipped = 0;
+        if (idx >= qCards.size()) {
+            toast(solveAllSkipped > 0
+                ? "শেষ ✓ তবে " + Solver.bnNum(solveAllSkipped) + "টি প্রশ্ন ঠিকমতো ওঠেনি বলে বাদ দেওয়া হয়েছে — ওগুলোর লেখা ঠিক করে আবার চাপুন।"
+                : "সব প্রশ্নের সমাধান শেষ ✓");
+            return;
+        }
         QCard qc = qCards.get(idx);
         if (qc.status == Solver.Q_DONE) { solveAllCards(idx + 1); return; }
+        if (!qc.source.equals("typed") && !OcrQuality.isSolvable(
+                qc.field != null ? qc.field.getText().toString() : qc.question)) {
+            qc.status = Solver.Q_FAILED; solveAllSkipped++;
+            refreshQCards(); solveAllCards(idx + 1); return;
+        }
         solveCard(qc, () -> solveAllCards(idx + 1));
     }
 
@@ -561,6 +599,13 @@ public class MainActivity extends Activity {
         if (q.isEmpty()) {
             qc.status = Solver.Q_FAILED; refreshQCards();
             toast("প্রশ্ন " + Solver.bnNum(qc.idx + 1) + " খালি।");
+            if (done != null) done.run();
+            return;
+        }
+        if (!qc.source.equals("typed") && !OcrQuality.isSolvable(q)) {
+            qc.status = Solver.Q_FAILED; qc.sol = null; refreshQCards(); scrollToCard(qc);
+            toast("⚠ প্রশ্নটা ঠিকমতো ওঠেনি — ভুল উত্তর না দিতে থামলাম। ছবি কাছ থেকে তোলো, অংশটা কেটে (crop) পড়ো, বা লেখাটা ঠিক করো।");
+            if (qc.field != null) { qc.field.requestFocus(); qc.field.setSelection(qc.field.getText().length()); }
             if (done != null) done.run();
             return;
         }
@@ -2770,7 +2815,8 @@ public class MainActivity extends Activity {
             BitmapFactory.decodeStream(in, null, bounds);
         }
         int sample = 1;
-        while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) sample *= 2;
+        while (bounds.outWidth / sample > 4096 || bounds.outHeight / sample > 4096
+                || (long)(bounds.outWidth / sample) * (bounds.outHeight / sample) > 12000000L) sample *= 2;
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inSampleSize = sample;
         Bitmap bmp;
@@ -2819,13 +2865,13 @@ public class MainActivity extends Activity {
         else if (req == REQ_GALLERY && data != null) uri = data.getData();
         if (uri == null && data != null && data.getExtras() != null) {
             Object thumb = data.getExtras().get("data");
-            if (thumb instanceof Bitmap) { runOcr((Bitmap) thumb); return; }
+            if (thumb instanceof Bitmap) { showCropDialog((Bitmap) thumb); return; }
         }
         if (uri == null) { toast("ছবি পাওয়া যায়নি।"); return; }
         try {
             Bitmap bmp = decodeUri(uri);
             if (bmp == null) { toast("ছবি পড়া গেল না। আবার চেষ্টা করুন।"); return; }
-            runOcr(bmp);
+            showCropDialog(bmp);
         } catch (Throwable e) {
             showRealError("ছবি পড়া গেল না", e);
         }
@@ -2848,30 +2894,409 @@ public class MainActivity extends Activity {
         }
         return ocrClient;
     }
-    void runOcr(Bitmap bmp) {
-        toast("ছবি পড়া হচ্ছে (অফলাইন OCR)…");
-        try {
-            InputImage image = InputImage.fromBitmap(bmp, 0);
-            ocr().process(image)
-                .addOnSuccessListener(text -> {
-                    String raw = text.getText().trim();
-                    if (raw.isEmpty()) {
-                        toast("ছবিতে লেখা পাওয়া যায়নি। আলোতে, সোজা করে, কাছ থেকে ছবি তুলুন। হাতে লেখা অঙ্ক OCR-এ ভুল হতে পারে।");
-                        return;
-                    }
-                    java.util.List<String> segs = Solver.problemSegments(raw);
-                    if (segs.isEmpty()) {
-                        new AlertDialog.Builder(this).setTitle("ছবিতে প্রশ্ন পাওয়া যায়নি")
-                            .setMessage("ছবির লেখা থেকে কোনো অঙ্ক/প্রশ্ন আলাদা করা গেল না, তাই এলোমেলো লেখা বাক্সে বসানো হয়নি। আলোতে, সোজা করে, শুধু প্রশ্নটা কাছ থেকে ছবি তুলুন।")
-                            .setPositiveButton("বুঝেছি", null).show();
-                        return;
-                    }
-                    showQuestionCards(segs);
-                })
-                .addOnFailureListener(e -> showRealError("OCR ব্যর্থ হয়েছে", e));
-        } catch (Throwable t) {
-            showRealError("OCR চালু করা গেল না", t);
+    // ---- v1.3.0 photo pipeline: crop -> tiled/preprocessed OCR or online
+    // vision -> merged real questions only -> quality-labelled cards ----
+    Bitmap lastPhoto;
+
+    /** Crop UI: draggable box over the photo. Cropping to one/few questions
+     *  is how accurate OCR is achieved on dense pages. */
+    void showCropDialog(final Bitmap bmp) {
+        lastPhoto = bmp;
+        final CropView cv = new CropView(this, bmp);
+        LinearLayout box = col();
+        box.setPadding(dp(12), dp(8), dp(12), dp(4));
+        box.addView(tv("শুধু প্রশ্নের অংশটা বেছে নিন — বাক্সটা টেনে ছোট/বড় করুন।\nঘন পৃষ্ঠায় একটা-দুটো প্রশ্ন কেটে পড়লে লেখা ঠিক উঠবে।", 14, INK, false));
+        LinearLayout.LayoutParams cvp = lp(-1, dp(420), 0); cvp.topMargin = dp(8);
+        box.addView(cv, cvp);
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+            .setTitle("📷 ছবির কোন অংশ পড়ব?").setView(box).create();
+        LinearLayout btns = row(); btns.setPadding(0, dp(10), 0, dp(6));
+        Button readCrop = btn("✂ এই অংশ পড়ো", ACCENT, 0xFF1A1200, 15);
+        readCrop.setOnClickListener(v -> { dlg.dismiss(); runOcr(cv.croppedBitmap()); });
+        LinearLayout.LayoutParams b1 = lp(0, dp(52), 1.3f); b1.rightMargin = dp(6);
+        btns.addView(readCrop, b1);
+        Button readAll = btn("পুরো ছবি", CARD2, INK, 15);
+        readAll.setOnClickListener(v -> { dlg.dismiss(); runOcr(bmp); });
+        LinearLayout.LayoutParams b2 = lp(0, dp(52), 1); b2.rightMargin = dp(6);
+        btns.addView(readAll, b2);
+        box.addView(btns);
+        boolean canOnline = !mode.equals("offline") && !getApiKey().isEmpty();
+        Button onlineBtn = btn(canOnline ? "🌐 অনলাইনে পড়ো (সবচেয়ে নির্ভুল)"
+            : "🌐 অনলাইনে পড়তে API key লাগবে", CARD2, ACCENT2, 15);
+        LinearLayout.LayoutParams b3 = lp(-1, dp(52), 0);
+        onlineBtn.setOnClickListener(v -> {
+            if (!canOnline) {
+                toast("Settings ⚙-এ ফ্রি Gemini key বসালে অনলাইনে ছবি পড়া যাবে। অফলাইন OCR-ও চলবে।");
+                return;
+            }
+            dlg.dismiss(); runOnlineVision(cv.croppedBitmap());
+        });
+        box.addView(onlineBtn, b3);
+        Button cancel = btn("বাতিল", CARD2, MUTED, 14);
+        cancel.setOnClickListener(v -> dlg.dismiss());
+        LinearLayout.LayoutParams b4 = lp(-1, dp(46), 0); b4.topMargin = dp(6);
+        box.addView(cancel, b4);
+        dlg.show();
+    }
+
+    class CropView extends View {
+        final Bitmap bmp; final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        float scale, ox, oy; RectF crop; int dragMode = -1; float lastX, lastY;
+        CropView(android.content.Context c, Bitmap b) { super(c); bmp = b; }
+        void layout() {
+            scale = Math.min((float) getWidth() / bmp.getWidth(), (float) getHeight() / bmp.getHeight());
+            ox = (getWidth() - bmp.getWidth() * scale) / 2f;
+            oy = (getHeight() - bmp.getHeight() * scale) / 2f;
+            if (crop == null) crop = new RectF(ox, oy, ox + bmp.getWidth() * scale, oy + bmp.getHeight() * scale);
         }
+        @Override protected void onDraw(Canvas canvas) {
+            layout();
+            canvas.drawBitmap(bmp, null, new RectF(ox, oy, ox + bmp.getWidth() * scale,
+                oy + bmp.getHeight() * scale), paint);
+            paint.setColor(0x99000000); paint.setStyle(Paint.Style.FILL);
+            canvas.drawRect(ox, oy, ox + bmp.getWidth() * scale, crop.top, paint);
+            canvas.drawRect(ox, crop.bottom, ox + bmp.getWidth() * scale, oy + bmp.getHeight() * scale, paint);
+            canvas.drawRect(ox, crop.top, crop.left, crop.bottom, paint);
+            canvas.drawRect(crop.right, crop.top, ox + bmp.getWidth() * scale, crop.bottom, paint);
+            paint.setColor(ACCENT); paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(dp(3));
+            canvas.drawRect(crop, paint);
+            paint.setStyle(Paint.Style.FILL);
+            float r = dp(11);
+            canvas.drawCircle(crop.left, crop.top, r, paint);
+            canvas.drawCircle(crop.right, crop.top, r, paint);
+            canvas.drawCircle(crop.left, crop.bottom, r, paint);
+            canvas.drawCircle(crop.right, crop.bottom, r, paint);
+        }
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            layout();
+            float x = e.getX(), y = e.getY(), tol = dp(36);
+            if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                dragMode = -1;
+                float[][] corners = {{crop.left, crop.top}, {crop.right, crop.top},
+                    {crop.left, crop.bottom}, {crop.right, crop.bottom}};
+                for (int i = 0; i < 4; i++)
+                    if (Math.hypot(x - corners[i][0], y - corners[i][1]) < tol) dragMode = i;
+                if (dragMode < 0 && crop.contains(x, y)) dragMode = 4;
+                lastX = x; lastY = y;
+                return dragMode >= 0;
+            }
+            if (e.getAction() == MotionEvent.ACTION_MOVE && dragMode >= 0) {
+                float dx = x - lastX, dy = y - lastY; lastX = x; lastY = y;
+                float minW = dp(70), minH = dp(46);
+                float maxR = ox + bmp.getWidth() * scale, maxB = oy + bmp.getHeight() * scale;
+                switch (dragMode) {
+                    case 0: crop.left = Math.min(crop.right - minW, Math.max(ox, crop.left + dx));
+                            crop.top = Math.min(crop.bottom - minH, Math.max(oy, crop.top + dy)); break;
+                    case 1: crop.right = Math.max(crop.left + minW, Math.min(maxR, crop.right + dx));
+                            crop.top = Math.min(crop.bottom - minH, Math.max(oy, crop.top + dy)); break;
+                    case 2: crop.left = Math.min(crop.right - minW, Math.max(ox, crop.left + dx));
+                            crop.bottom = Math.max(crop.top + minH, Math.min(maxB, crop.bottom + dy)); break;
+                    case 3: crop.right = Math.max(crop.left + minW, Math.min(maxR, crop.right + dx));
+                            crop.bottom = Math.max(crop.top + minH, Math.min(maxB, crop.bottom + dy)); break;
+                    case 4: float w = crop.width(), h = crop.height();
+                            crop.left = Math.max(ox, Math.min(maxR - w, crop.left + dx));
+                            crop.top = Math.max(oy, Math.min(maxB - h, crop.top + dy));
+                            crop.right = crop.left + w; crop.bottom = crop.top + h; break;
+                }
+                invalidate(); return true;
+            }
+            if (e.getAction() == MotionEvent.ACTION_UP) dragMode = -1;
+            return super.onTouchEvent(e);
+        }
+        Bitmap croppedBitmap() {
+            layout();
+            int x = Math.max(0, Math.round((crop.left - ox) / scale));
+            int y = Math.max(0, Math.round((crop.top - oy) / scale));
+            int w = Math.min(bmp.getWidth() - x, Math.round(crop.width() / scale));
+            int h = Math.min(bmp.getHeight() - y, Math.round(crop.height() / scale));
+            if (w < 40 || h < 30) return bmp;
+            return Bitmap.createBitmap(bmp, x, y, w, h);
+        }
+    }
+
+    /** Grayscale + contrast stretch + slight sharpen via color matrix. */
+    Bitmap preprocessOcr(Bitmap src) {
+        try {
+            Bitmap out = Bitmap.createBitmap(src.getWidth(), src.getHeight(), Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(out);
+            Paint paint = new Paint();
+            float c = 1.35f, t = -45f;
+            ColorMatrix cm = new ColorMatrix(new float[]{
+                0.299f * c, 0.587f * c, 0.114f * c, 0, t,
+                0.299f * c, 0.587f * c, 0.114f * c, 0, t,
+                0.299f * c, 0.587f * c, 0.114f * c, 0, t,
+                0, 0, 0, 1, 0});
+            paint.setColorFilter(new ColorMatrixColorFilter(cm));
+            canvas.drawBitmap(src, 0, 0, paint);
+            return out;
+        } catch (Throwable e) { return src; }
+    }
+
+    static class OcrLine { String text; int x, y; OcrLine(String t, int x, int y) { text = t; this.x = x; this.y = y; } }
+
+    /** Tiled OCR: overlapping horizontal bands at full resolution, lines
+     *  merged by geometry (dedupe overlap), reading order by y then x. */
+    void runOcr(final Bitmap bmp0) {
+        lastPhoto = bmp0; ocrBitmap = bmp0;
+        toast("ছবি পড়া হচ্ছে (অফলাইন OCR)…");
+        final Bitmap bmp = preprocessOcr(bmp0);
+        final java.util.List<Bitmap> bands = new ArrayList<>();
+        final java.util.List<Integer> bandY = new ArrayList<>();
+        int bandH = 1200, overlap = 220;
+        if (bmp.getHeight() <= bandH + overlap) { bands.add(bmp); bandY.add(0); }
+        else {
+            for (int y = 0; y < bmp.getHeight(); y += bandH - overlap) {
+                int h = Math.min(bandH, bmp.getHeight() - y);
+                bands.add(Bitmap.createBitmap(bmp, 0, y, bmp.getWidth(), h));
+                bandY.add(y);
+                if (y + h >= bmp.getHeight()) break;
+            }
+        }
+        ocrBand(bands, bandY, 0, new ArrayList<OcrLine>());
+    }
+    void ocrBand(final java.util.List<Bitmap> bands, final java.util.List<Integer> bandY,
+                 final int idx, final java.util.List<OcrLine> acc) {
+        if (idx >= bands.size()) { finishOcr(acc); return; }
+        try {
+            ocr().process(InputImage.fromBitmap(bands.get(idx), 0))
+                .addOnSuccessListener(text -> {
+                    for (com.google.mlkit.vision.text.Text.TextBlock block : text.getTextBlocks())
+                        for (com.google.mlkit.vision.text.Text.Line line : block.getLines()) {
+                            Rect bb = line.getBoundingBox();
+                            int y = bandY.get(idx) + (bb != null ? bb.top : 0);
+                            int x = bb != null ? bb.left : 0;
+                            String t = line.getText().trim();
+                            if (t.length() < 2) continue;
+                            boolean dup = false;
+                            for (OcrLine o : acc)
+                                if (Math.abs(o.y - y) < 26 && o.text.equalsIgnoreCase(t)) { dup = true; break; }
+                            if (!dup) acc.add(new OcrLine(t, x, y));
+                        }
+                    ocrBand(bands, bandY, idx + 1, acc);
+                })
+                .addOnFailureListener(e -> {
+                    if (acc.isEmpty() && idx == bands.size() - 1) showRealError("OCR ব্যর্থ হয়েছে", e);
+                    else ocrBand(bands, bandY, idx + 1, acc);
+                });
+        } catch (Throwable t) { showRealError("OCR চালু করা গেল না", t); }
+    }
+    Bitmap ocrBitmap;
+    void finishOcr(java.util.List<OcrLine> lines) {
+        Collections.sort(lines, (a, b) -> Math.abs(a.y - b.y) > 18
+            ? Integer.compare(a.y, b.y) : Integer.compare(a.x, b.x));
+        java.util.List<String> texts = new ArrayList<>();
+        for (OcrLine l : lines) texts.add(l.text);
+        final java.util.List<String> mlSegs = OcrQuality.segmentLines(texts);
+        // ML Kit Latin cannot read Bengali script: also run Tesseract
+        // ben+eng (bundled pack, offline) and keep the better reading.
+        runTesseract(ocrBitmap, tessSegs -> {
+            java.util.List<String> segs = mlSegs;
+            String src = "ocr";
+            int mlQ = OcrQuality.overallQuality(mlSegs);
+            int tessQ = OcrQuality.overallQuality(tessSegs);
+            boolean tessBangla = false;
+            for (String q : tessSegs) if (Solver.detectBangla(q)
+                    && q.matches(".*[\u0980-\u09FF].*")) tessBangla = true;
+            if (!tessSegs.isEmpty() && (tessQ > mlQ || (tessBangla && tessQ >= mlQ - 10))) {
+                segs = tessSegs; src = "ocr-ben";
+            }
+            presentOcrSegs(segs, src);
+        });
+    }
+    void presentOcrSegs(java.util.List<String> segs, String src) {
+        int overall = OcrQuality.overallQuality(segs);
+        if (segs.isEmpty() || overall < 45) {
+            boolean canOnline = !mode.equals("offline") && !getApiKey().isEmpty();
+            AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("⚠ ছবিটা ঠিকমতো পড়া যায়নি")
+                .setMessage("ঘন/ছোট লেখা অফলাইন OCR-এ এলোমেলো উঠেছে, তাই ভুল প্রশ্ন আর ভুল উত্তর না দিতে আমি থামলাম।\n\nভালো ফল পেতে:\n• একটা-দুটো প্রশ্ন কেটে (crop) আবার পড়ুন\n• আলোতে, সোজা করে, কাছ থেকে ছবি তুলুন"
+                    + (canOnline ? "\n• বা অনলাইনে পড়ুন — বাংলা+ইংরেজি সবচেয়ে নির্ভুল ওঠে"
+                                 : "\n• Settings-এ ফ্রি Gemini key বসালে অনলাইনে সবচেয়ে নির্ভুল পড়া যাবে"));
+            if (canOnline) b.setPositiveButton("🌐 অনলাইনে পড়ো", (d, w) -> runOnlineVision(lastPhoto));
+            b.setNeutralButton("✂ কেটে আবার পড়ি", (d, w) -> { if (lastPhoto != null) showCropDialog(lastPhoto); });
+            if (!segs.isEmpty()) b.setNegativeButton("তবু দেখাও", (d, w) -> showQuestionCards(segs, src));
+            else b.setNegativeButton("বুঝেছি", null);
+            b.show();
+            return;
+        }
+        showQuestionCards(segs, src);
+        if (overall < 70)
+            toast("পড়া মাঝারি মানের — উত্তর নেওয়ার আগে প্রতিটা প্রশ্নের লেখা মিলিয়ে নিন।");
+    }
+
+    // ---- Tesseract ben+eng: real Bengali-script OCR, offline ----
+    // Pack (ben 0.86 MB + eng 4.1 MB, tessdata_fast, Apache-2.0) is bundled
+    // in the APK and extracted on first use; Settings can re-download it.
+    java.io.File tessDir() { return new java.io.File(getFilesDir(), "tessdata"); }
+    boolean tessPackReady() {
+        java.io.File ben = new java.io.File(tessDir(), "ben.traineddata");
+        java.io.File eng = new java.io.File(tessDir(), "eng.traineddata");
+        return ben.length() > 400000 && eng.length() > 2000000;
+    }
+    /** Extract bundled pack (or download if asset missing). Background thread. */
+    boolean ensureTessPack() {
+        if (tessPackReady()) return true;
+        try {
+            tessDir().mkdirs();
+            for (String lang : new String[]{"ben", "eng"}) {
+                java.io.File out = new java.io.File(tessDir(), lang + ".traineddata");
+                if (out.length() > 400000) continue;
+                try (InputStream in = getAssets().open("tessdata/" + lang + ".traineddata");
+                     java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                } catch (Throwable assetMissing) {
+                    // auto-download fallback (one time, then offline forever)
+                    java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(
+                        "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/"
+                        + lang + ".traineddata").openConnection();
+                    conn.setConnectTimeout(20000); conn.setReadTimeout(60000);
+                    try (InputStream in = conn.getInputStream();
+                         java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                        byte[] buf = new byte[65536]; int n;
+                        while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                    } finally { conn.disconnect(); }
+                }
+            }
+        } catch (Throwable t) {
+            android.util.Log.e("MathBolt", "tess pack failed", t);
+        }
+        return tessPackReady();
+    }
+    interface SegCallback { void onSegs(java.util.List<String> segs); }
+    void runTesseract(final Bitmap bmp, final SegCallback cb) {
+        if (bmp == null) { cb.onSegs(new ArrayList<>()); return; }
+        new Thread(() -> {
+            java.util.List<String> segs = new ArrayList<>();
+            com.googlecode.tesseract.android.TessBaseAPI tess = null;
+            try {
+                if (ensureTessPack()) {
+                    Bitmap img = preprocessOcr(bmp);
+                    if (img.getWidth() < 1600) { // tesseract likes ~300dpi text
+                        float sc = Math.min(2.2f, 2000f / Math.max(1, img.getWidth()));
+                        img = Bitmap.createScaledBitmap(img,
+                            Math.round(img.getWidth() * sc), Math.round(img.getHeight() * sc), true);
+                    }
+                    tess = new com.googlecode.tesseract.android.TessBaseAPI();
+                    // init expects parent of tessdata/ folder
+                    if (tess.init(getFilesDir().getAbsolutePath(), "ben+eng")) {
+                        tess.setPageSegMode(6); // uniform block of text
+                        tess.setImage(img);
+                        String text = tess.getUTF8Text();
+                        if (text != null) segs = OcrQuality.segmentText(text);
+                    }
+                }
+            } catch (Throwable t) {
+                android.util.Log.e("MathBolt", "tesseract failed", t);
+            } finally {
+                if (tess != null) try { tess.recycle(); } catch (Throwable ignored) {}
+            }
+            final java.util.List<String> out = segs;
+            runOnUiThread(() -> cb.onSegs(out));
+        }).start();
+    }
+    /** Settings: download/repair ben+eng pack with progress, honest status. */
+    void downloadTessPack() {
+        final android.app.ProgressDialog pd = new android.app.ProgressDialog(this);
+        pd.setMessage("বাংলা+English OCR প্যাক নামানো হচ্ছে… (ben ০.৯ MB + eng ৪.১ MB)");
+        pd.setCancelable(false); pd.show();
+        new Thread(() -> {
+            // force re-download
+            for (String lang : new String[]{"ben", "eng"})
+                new java.io.File(tessDir(), lang + ".traineddata").delete();
+            boolean ok = false;
+            try {
+                tessDir().mkdirs();
+                for (String lang : new String[]{"ben", "eng"}) {
+                    java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(
+                        "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/"
+                        + lang + ".traineddata").openConnection();
+                    conn.setConnectTimeout(20000); conn.setReadTimeout(60000);
+                    try (InputStream in = conn.getInputStream();
+                         java.io.FileOutputStream fos = new java.io.FileOutputStream(
+                             new java.io.File(tessDir(), lang + ".traineddata"))) {
+                        byte[] buf = new byte[65536]; int n;
+                        while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                    } finally { conn.disconnect(); }
+                }
+                ok = tessPackReady();
+            } catch (Throwable t) { ok = ensureTessPack(); }
+            final boolean done = ok;
+            runOnUiThread(() -> {
+                pd.dismiss();
+                toast(done ? "✓ বাংলা+English OCR প্যাক তৈরি — এখন অফলাইনেই বাংলা ছবি পড়া যাবে।"
+                           : "প্যাক নামানো যায়নি (ইন্টারনেট দেখুন)। অ্যাপে বসানো প্যাকটাই ব্যবহার হবে।");
+            });
+        }).start();
+    }
+    /** Voice pack: honest detection + jump to Google voice settings. */
+    String voicePackStatus() {
+        boolean avail = SpeechRecognizer.isRecognitionAvailable(this);
+        boolean onDevice = Build.VERSION.SDK_INT >= 31
+            && SpeechRecognizer.isOnDeviceRecognitionAvailable(this);
+        if (!avail) return "ভয়েস রিকগনিশন পাওয়া যাচ্ছে না — Google অ্যাপ চালু করুন।";
+        if (onDevice) return "অন-ডিভাইস ভয়েস আছে। বাংলা অফলাইন প্যাক নামানো থাকলে ইন্টারনেট ছাড়াই বাংলা+English মিশিয়ে বলা যাবে।";
+        return "অন-ডিভাইস ভয়েস নেই — বাংলা অফলাইন প্যাক নামাতে নিচের বোতামে যান (একবার, তারপর অফলাইন)।";
+    }
+    void openVoicePackSettings() {
+        String[] actions = {"android.settings.VOICE_INPUT_SETTINGS",
+            "android.settings.INPUT_METHOD_SETTINGS"};
+        for (String a : actions) {
+            try { startActivity(new Intent(a)); return; } catch (Throwable ignored) {}
+        }
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:com.google.android.googlequicksearchbox"));
+            startActivity(i);
+            toast("Google অ্যাপ → Voice → Offline speech recognition → বাংলা + English নামান।");
+        } catch (Throwable t) {
+            toast("Settings → Voice input → Offline speech recognition → বাংলা + English প্যাক নামান।");
+        }
+    }
+
+    /** Online vision transcription (Gemini/OpenAI with user's own key). */
+    void runOnlineVision(final Bitmap bmp) {
+        if (bmp == null) { toast("ছবি পাওয়া যায়নি।"); return; }
+        String key = getApiKey();
+        if (key.isEmpty()) { toast("আগে Settings ⚙-এ API key বসান।"); return; }
+        toast("🌐 অনলাইনে ছবি পড়া হচ্ছে…");
+        new Thread(() -> {
+            try {
+                Bitmap scaled = bmp;
+                int maxDim = 2048;
+                if (bmp.getWidth() > maxDim || bmp.getHeight() > maxDim) {
+                    float sc = Math.min((float) maxDim / bmp.getWidth(), (float) maxDim / bmp.getHeight());
+                    scaled = Bitmap.createScaledBitmap(bmp,
+                        Math.round(bmp.getWidth() * sc), Math.round(bmp.getHeight() * sc), true);
+                }
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                scaled.compress(Bitmap.CompressFormat.JPEG, 88, bos);
+                String b64 = android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP);
+                Online.transcribePhotoAsync(prefs.getString("provider", "gemini"),
+                    prefs.getString("endpoint", ""), prefs.getString("model", ""), key, b64,
+                    new Online.TextCallback() {
+                        public void onText(String text) {
+                            runOnUiThread(() -> {
+                                java.util.List<String> segs = OcrQuality.parseVision(text);
+                                if (segs.isEmpty()) {
+                                    toast("অনলাইনেও প্রশ্ন আলাদা করা যায়নি। কাছ থেকে আবার ছবি তুলুন।");
+                                    return;
+                                }
+                                showQuestionCards(segs, "online-vision");
+                            });
+                        }
+                        public void onError(String msg) {
+                            runOnUiThread(() -> new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("অনলাইনে পড়া যায়নি").setMessage(msg
+                                    + "\n\nঅফলাইন OCR দিয়ে চেষ্টা করতে পারেন (✂ কেটে পড়লে ভালো ওঠে)।")
+                                .setPositiveButton("অফলাইন OCR", (d, w) -> runOcr(bmp))
+                                .setNegativeButton("বুঝেছি", null).show());
+                        }
+                    });
+            } catch (Throwable t) {
+                runOnUiThread(() -> showRealError("ছবি পাঠানো যায়নি", t));
+            }
+        }).start();
     }
 
     // ================= SETTINGS / ONLINE KEY =================
@@ -3061,10 +3486,26 @@ public class MainActivity extends Activity {
         page.addView(btnRow);
         page.addView(status);
 
+        page.addView(tv("\nবাংলা+English ছবি পড়া (OCR প্যাক)", 15, ACCENT, true));
+        page.addView(tv(tessPackReady()
+            ? "✓ বাংলা+English OCR প্যাক তৈরি আছে (ben+eng, অফলাইন)। ছবিতে বাংলা-ইংরেজি মেশানো লেখা পড়া যাবে।"
+            : "বাংলা+English OCR প্যাক অ্যাপের ভেতরেই আছে, প্রথম ছবিতেই তৈরি হয়ে যাবে (অফলাইন)। চাইলে এখনই নামিয়ে/মেরামত করে নিন।", 13, MUTED, false));
+        Button tessBtn = btn("⬇ বাংলা+English OCR প্যাক নামাও/মেরামত", CARD2, ACCENT2, 15);
+        LinearLayout.LayoutParams tbp = lp(-1, dp(52), 0); tbp.topMargin = dp(8);
+        tessBtn.setOnClickListener(v -> downloadTessPack());
+        page.addView(tessBtn, tbp);
+        page.addView(tv("\nবাংলা+English ভয়েস (অফলাইন প্যাক)", 15, ACCENT, true));
+        page.addView(tv(voicePackStatus(), 13, MUTED, false));
+        Button voicePackBtn = btn("🎤 অফলাইন বাংলা+English ভয়েস প্যাক নামাও", CARD2, ACCENT2, 15);
+        LinearLayout.LayoutParams vbp = lp(-1, dp(52), 0); vbp.topMargin = dp(8);
+        voicePackBtn.setOnClickListener(v -> openVoicePackSettings());
+        page.addView(voicePackBtn, vbp);
+        page.addView(tv("প্যাক নামানোর পর ইন্টারনেট ছাড়াই বাংলা-ইংরেজি মিশিয়ে বললেও বুঝবে।", 13, MUTED, false));
+
         page.addView(tv("\nসততার কথা · Honest limits", 15, ACCENT, true));
         page.addView(tv("কোনো অ্যাপই \"কখনো ভুল হবে না\" গ্যারান্টি দিতে পারে না। MathBolt-এর সুরক্ষা হলো যাচাই ব্যবস্থা: প্রতিটি উত্তর দ্বিতীয় পদ্ধতিতে মেলানো হয়; মিললে \"✓ যাচাইকৃত\", মেলানো না গেলে \"যাচাই করা যায়নি\", দুই পদ্ধতি আলাদা হলে দুটোই দেখিয়ে সতর্ক করা হয়। প্রমাণ ও জটিল শব্দ-অঙ্কে Online মোড সাহায্য করে, কিন্তু সেখানেও একই যাচাই-দরজা। ছবি/ভয়েসে পড়া অঙ্ক সবসময় নিজে যাচাই করে নিন।",
             13, MUTED, false));
-        page.addView(tv("\nMathBolt v1.1.2 — Engineered for Shahriar ⚡", 12, MUTED, false));
+        page.addView(tv("\nMathBolt v1.3.0 — Engineered for Shahriar ⚡", 12, MUTED, false));
 
         sv.addView(page);
         settingsDialog = new AlertDialog.Builder(this).setView(sv).create();

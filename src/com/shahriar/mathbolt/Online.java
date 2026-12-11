@@ -120,6 +120,110 @@ public class Online {
         t.start();
     }
 
+    public interface TextCallback {
+        void onText(String text);
+        void onError(String messageBnEn);
+    }
+
+    /** Online vision (v1.3.0): transcribe ONLY the questions from a photo,
+     *  exactly, Bangla+English+math, numbered in reading order. The caller
+     *  labels the source; nothing is invented here — empty/error is honest. */
+    public static void transcribePhotoAsync(final String provider, final String endpoint,
+                                  final String model, final String apiKey,
+                                  final String jpegBase64, final TextCallback cb) {
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                try {
+                    String err = validate(provider, apiKey, true);
+                    if (err != null) { cb.onError(err); return; }
+                    String prompt = "Transcribe ONLY the questions/problems visible in this photo, "
+                        + "exactly as written (Bangla, English and math/chemistry symbols preserved). "
+                        + "Number them in reading order: 1. ... 2. ... 3. ... "
+                        + "Do NOT solve them. Do NOT add explanations, headers, page numbers or options "
+                        + "that are not part of a question. If a word is unreadable write [?] in its place. "
+                        + "If there is no question in the photo, reply exactly: NO_QUESTION";
+                    String text = requestImage(provider, endpoint, model, apiKey, prompt, jpegBase64);
+                    if (text == null || text.trim().isEmpty() || text.trim().equals("NO_QUESTION")) {
+                        cb.onError("\u099B\u09AC\u09BF\u09A4\u09C7 \u09AA\u09CD\u09B0\u09B6\u09CD\u09A8 \u09AA\u09BE\u0993\u09AF\u09BC\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964");
+                        return;
+                    }
+                    cb.onText(text.trim());
+                } catch (OnlineError e) {
+                    cb.onError(e.getMessage());
+                } catch (Exception e) {
+                    cb.onError("\u0985\u09A8\u09B2\u09BE\u0987\u09A8\u09C7 \u099B\u09AC\u09BF \u09AA\u09A1\u09BC\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964 \u0986\u09AC\u09BE\u09B0 \u099A\u09C7\u09B7\u09CD\u099F\u09BE \u0995\u09B0\u09C1\u09A8\u0964");
+                }
+            }
+        }, "mathbolt-vision");
+        t.start();
+    }
+
+    private static String requestImage(String provider, String endpoint, String model,
+                                  String apiKey, String prompt, String jpegBase64)
+            throws OnlineError {
+        boolean gemini = "gemini".equals(provider.trim().toLowerCase());
+        String useModel = (model == null || model.trim().isEmpty())
+                ? (gemini ? "gemini-2.0-flash" : "gpt-4o-mini") : model.trim();
+        String url;
+        if (endpoint != null && !endpoint.trim().isEmpty()) url = endpoint.trim().replace("{model}", useModel);
+        else if (gemini) url = "https://generativelanguage.googleapis.com/v1beta/models/" + useModel + ":generateContent";
+        else url = "https://api.openai.com/v1/chat/completions";
+        String body;
+        try {
+            if (gemini) {
+                JSONObject textPart = new JSONObject(); textPart.put("text", prompt);
+                JSONObject inline = new JSONObject();
+                inline.put("mime_type", "image/jpeg"); inline.put("data", jpegBase64);
+                JSONObject imgPart = new JSONObject(); imgPart.put("inline_data", inline);
+                JSONArray parts = new JSONArray(); parts.put(textPart); parts.put(imgPart);
+                JSONObject content = new JSONObject(); content.put("parts", parts);
+                JSONArray contents = new JSONArray(); contents.put(content);
+                JSONObject gen = new JSONObject(); gen.put("temperature", 0.0); gen.put("maxOutputTokens", 4096);
+                JSONObject root = new JSONObject(); root.put("contents", contents); root.put("generationConfig", gen);
+                body = root.toString();
+            } else {
+                JSONObject textPart = new JSONObject(); textPart.put("type", "text"); textPart.put("text", prompt);
+                JSONObject imgUrl = new JSONObject(); imgUrl.put("url", "data:image/jpeg;base64," + jpegBase64);
+                JSONObject imgPart = new JSONObject(); imgPart.put("type", "image_url"); imgPart.put("image_url", imgUrl);
+                JSONArray content = new JSONArray(); content.put(textPart); content.put(imgPart);
+                JSONObject msg = new JSONObject(); msg.put("role", "user"); msg.put("content", content);
+                JSONArray messages = new JSONArray(); messages.put(msg);
+                JSONObject root = new JSONObject(); root.put("model", useModel); root.put("messages", messages); root.put("temperature", 0.0);
+                body = root.toString();
+            }
+        } catch (Exception e) {
+            throw new OnlineError("\u0985\u09A8\u09C1\u09B0\u09CB\u09A7 \u09A4\u09C8\u09B0\u09BF \u0995\u09B0\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964");
+        }
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(TIMEOUT_MS); conn.setReadTimeout(60000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            if (gemini) conn.setRequestProperty("x-goog-api-key", apiKey.trim());
+            else conn.setRequestProperty("Authorization", "Bearer " + apiKey.trim());
+            byte[] payload = body.getBytes(UTF8);
+            conn.setFixedLengthStreamingMode(payload.length);
+            OutputStream os = conn.getOutputStream();
+            try { os.write(payload); } finally { os.close(); }
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 300) {
+                String resp = readAll(conn.getInputStream());
+                return gemini ? parseGemini(resp) : parseOpenAi(resp);
+            }
+            String errBody = "";
+            try { InputStream es = conn.getErrorStream(); if (es != null) errBody = readAll(es); }
+            catch (Exception ignored) { }
+            throw httpError(code, errBody, true);
+        } catch (OnlineError e) { throw e; }
+        catch (UnknownHostException e) { throw new OnlineError("\u0987\u09A8\u09CD\u099F\u09BE\u09B0\u09A8\u09C7\u099F \u09B8\u0982\u09AF\u09CB\u0997 \u09AA\u09BE\u0993\u09AF\u09BC\u09BE \u09AF\u09BE\u099A\u09CD\u099B\u09C7 \u09A8\u09BE\u0964"); }
+        catch (SocketTimeoutException e) { throw new OnlineError("\u09B8\u09BE\u09B0\u09CD\u09AD\u09BE\u09B0 \u0989\u09A4\u09CD\u09A4\u09B0 \u09A6\u09BF\u09A4\u09C7 \u09A6\u09C7\u09B0\u09BF \u0995\u09B0\u09C7\u099B\u09C7\u0964 \u0986\u09AC\u09BE\u09B0 \u099A\u09C7\u09B7\u09CD\u099F\u09BE \u0995\u09B0\u09C1\u09A8\u0964"); }
+        catch (IOException e) { throw new OnlineError("\u09A8\u09C7\u099F\u0993\u09AF\u09BC\u09BE\u09B0\u09CD\u0995 \u09B8\u09AE\u09B8\u09CD\u09AF\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964"); }
+        catch (Exception e) { throw new OnlineError("\u0985\u09A8\u09B2\u09BE\u0987\u09A8\u09C7 \u099B\u09AC\u09BF \u09AA\u09A1\u09BC\u09BE \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964"); }
+        finally { if (conn != null) conn.disconnect(); }
+    }
+
     /** Test that provider/endpoint/model/key actually work. */
     public static void testAsync(final String provider, final String endpoint,
                                  final String model, final String apiKey,
