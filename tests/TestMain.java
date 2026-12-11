@@ -365,6 +365,18 @@ public class TestMain {
             && Solver.problemSegments("Chapter 5\n1. x+2=5\n2. 2x=8").size() == 2,
             "" + Solver.problemSegments("Chapter 5\n1. x+2=5\n2. 2x=8"));
 
+        
+        // --- v1.2.0 question cards: status/progress/segmentation order ---
+        check("q status waiting", Solver.qStatusLabel(Solver.Q_WAITING).contains("\u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE"), Solver.qStatusLabel(0));
+        check("q status solving", Solver.qStatusLabel(Solver.Q_SOLVING).contains("\u09B9\u099A\u09CD\u099B\u09C7"), Solver.qStatusLabel(1));
+        check("q status done", Solver.qStatusLabel(Solver.Q_DONE).startsWith("\u2713"), Solver.qStatusLabel(2));
+        check("q status failed", Solver.qStatusLabel(Solver.Q_FAILED).contains("\u09B8\u09AE\u09B8\u09CD\u09AF\u09BE"), Solver.qStatusLabel(3));
+        check("q progress bn", Solver.qProgressText(1, 3).equals("\u09E9\u099F\u09BF\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09E7\u099F\u09BF \u09B9\u09AF\u09BC\u09C7\u099B\u09C7"), Solver.qProgressText(1,3));
+        check("q bnNum 12", Solver.bnNum(12).equals("\u09E7\u09E8"), Solver.bnNum(12));
+        check("q statusFor verified", Solver.qStatusFor(solve("2+2")) == Solver.Q_DONE, "");
+        java.util.List<String> segs120 = Solver.problemSegments("1. solve x^2-5x+6=0\n2. 2x+3=7\n3. pH of 0.01 M HCl");
+        check("q segments 3 in order", segs120.size() == 3 && segs120.get(0).contains("x^2") && segs120.get(2).contains("pH"), segs120.toString());
+
         System.out.println("\n==== " + pass + " passed, " + fail + " failed ====");
         if (fail > 0) System.exit(1);
     }

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.shahriar.mathbolt"
-    android:versionCode="4"
-    android:versionName="1.1.2">
+    android:versionCode="5"
+    android:versionName="1.2.0">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -16,6 +16,9 @@
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
@@ -47,8 +50,16 @@
         <meta-data
             android:name="com.google.mlkit.vision.DEPENDENCIES"
             android:value="ocr" />
-        <!-- ML Kit initialized lazily in code on first photo use, NOT via a
-             startup provider: a provider crash must never black-screen launch. -->
+        <!-- ML Kit's OWN init provider (restored in 1.2.0): this was NOT the
+             1.1.0 launch crash (that was AndroidX Startup/tracing). Without
+             it, manual initialize proved unreliable on a real phone
+             ("MlKitContext has not been initialized"). Code ALSO calls
+             initializeIfNeeded before every OCR use (belt and braces). -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="com.shahriar.mathbolt.mlkitinitprovider"
+            android:exported="false"
+            android:initOrder="99" />
         <service
             android:name="com.google.mlkit.common.internal.MlKitComponentDiscoveryService"
             android:directBootAware="true"

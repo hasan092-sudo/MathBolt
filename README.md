@@ -1,6 +1,6 @@
 # MathBolt ⚡ — BUET Math / Physics / Chemistry Solver
 
-**Version 1.1.2** · Android 8.0+ (minSdk 26) · Whole direct-install APK (not split) · **Completely free and unlimited — no premium, no paywall, no usage cap, nothing locked.**
+**Version 1.2.0** · Android 8.0+ (minSdk 26) · Whole direct-install APK (not split) · **Completely free and unlimited — no premium, no paywall, no usage cap, nothing locked.**
 
 MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission level — by **typing, voice, or photo** — with step-by-step solutions. It works **fully offline** on the phone itself, and also has an **online mode** for hard word problems and proofs. **Bangla and English run together with no language selection**: however you type or speak (Bangla script, English, Roman Bangla, or mixed), it understands and answers in that language automatically.
 
@@ -30,6 +30,7 @@ MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission
 - [Statistics, triangle solver, number theory](#statistics-triangle-solver-number-theory)
 - [History, favorites, themes, sharing](#history-favorites-themes-sharing)
 - [Online mode setup (your own free key)](#online-mode-setup-your-own-free-key)
+- [What's new in 1.2.0](#whats-new-in-120--big-solve-box-question-cards-ocrvoice-really-fixed)
 - [What's new in 1.1.2](#whats-new-in-112--photovoicecamera-fixed-questions-extracted-cleanly)
 - [What's new in 1.1.1](#whats-new-in-111--launch-crash-fixed)
 - [What's new in 1.1.0](#whats-new-in-110)
@@ -40,7 +41,7 @@ MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission
 ---
 
 ## Install
-1. Open the [latest release](../../releases/latest) and download `MathBolt-1.1.2.apk` (about 14 MB).
+1. Open the [latest release](../../releases/latest) and download `MathBolt-1.2.0.apk` (about 14 MB).
 2. Tap the downloaded file. If Android asks, allow **Install unknown apps** for your browser/file manager (this is normal for direct APK installs outside Play Store).
 3. Tap **Install**, then **Open**. No account, no sign-up, nothing to pay.
 4. Updating: install the newer APK over the old one — your history, favorites and settings stay.
@@ -89,12 +90,12 @@ Write problems the way they are written in books — many apps lock this behind 
 - `sin²x`, `sin^2 30°`, `cos2x`, `lnx`, `log₂x`, `√x`, mixed numbers like `2½+1⅓`, `sin(75 degrees)`, `modulus of 3+4i` = 5
 - Double/triple integrals (∬/∭) are honestly reported as unsupported rather than faked.
 
-## Voice input (offline)
-Tap the microphone and speak the problem in Bangla or English. Recognition runs **on-device** (offline) where the phone supports it; spoken math words (বর্গমূল / square root, স্কয়ার / squared, যোগ-বিয়োগ, Bangla and English numbers, integral/derivative words) are converted to symbols, and the transcript is shown **editable** so you confirm it before solving.
+## Voice input
+Tap **🎤 বলুন** and speak the problem in Bangla or English. The **system voice UI** (Google voice input, bn-BD first, then English) is the primary path — it is what works reliably on real phones; the in-app recognizer is only a fallback. Spoken math words are converted to symbols and the transcript is shown **editable** before solving. Recognition runs **on-device** (offline) where the phone supports it; spoken math words (বর্গমূল / square root, স্কয়ার / squared, যোগ-বিয়োগ, Bangla and English numbers, integral/derivative words) are converted to symbols, and the transcript is shown **editable** so you confirm it before solving.
 - Bangla offline speech needs the phone's Google offline Bangla voice pack, downloaded once while online; if it is missing, the app explains this in Bangla and guides you to download it — it never silently fails or invents a transcript.
 
 ## Photo input (offline OCR)
-Tap the camera to photograph a problem or pick one from the gallery. Text recognition uses a **bundled ML Kit model inside the APK**, so it works in airplane mode with no download. The recognized text is cleaned into math, shown **editable**, and you confirm it before solving.
+Tap the camera to photograph a problem or pick one from the gallery. Text recognition uses a **bundled ML Kit model inside the APK**, so it works in airplane mode with no download. Only the **question(s)** are extracted, in reading order, as cards in the big solve box (see below); each is **editable** and you confirm it before solving.
 - Printed text reads best; handwriting can be weak — that is exactly why the read problem is always shown for confirmation first.
 
 ## Subject scope: Higher Math
@@ -164,6 +165,14 @@ Online mode uses **your own** API key — no secret is embedded in the APK, and 
 4. Set the header mode to **Auto** or **Online**. Never share your key with anyone; it stays on your device.
 Note: the free tier of the AI provider has its own daily quota; if it is exhausted the app says so and offline mode keeps working.
 
+## What's new in 1.2.0 — big solve box, question cards, OCR/voice really fixed
+- **Big solve box:** the solve area now takes most of the screen and scrolls. Every question is a full card — **প্রশ্ন ১, প্রশ্ন ২, প্রশ্ন ৩…** — fully visible (editable, expandable), with a live status chip on each card: **অপেক্ষা** (waiting) → **⏳ উত্তর হচ্ছে…** (solving now, card highlighted, auto-scrolled into view) → **✓ উত্তর হয়েছে** (done) or **⚠ সমস্যা** (failed). The answer renders **directly under its own question** with the matching number and color, so it is always clear which answer belongs to which question and when each is being solved. A progress header shows e.g. **৩টির মধ্যে ১টি হয়েছে**, with sticky **▶ সব পরপর** (solve all in order) and **পরেরটা →** (next) controls. A typed single problem also appears as the প্রশ্ন ১ card; photo multi-question uses the same cards.
+- **OCR fixed properly:** 1.1.2 still failed on a real phone with "MlKitContext has not been initialized" — the manual initialize-once logic was unreliable. 1.2.0 restores **ML Kit's own `MlKitInitProvider`** in the manifest (it was never the 1.1.0 launch crash — that was AndroidX Startup) **and** calls the idempotent `initializeIfNeeded()` before every OCR use, so OCR initializes at startup and can never hit the already/not-initialized trap.
+- **Voice fixed properly:** the in-app recognizer kept returning error 5 on a real phone. Now the **system voice UI** (`RecognizerIntent`, bn-BD → en-US) is the primary path, with the in-app recognizer only as fallback and an honest explanation only after every path fails.
+- **No truncated labels:** chips/buttons/nav shortened to single words (অটো/গণিত/পদার্থ/রসায়ন, 🎤 বলুন, 📷 ছবি, 🖼 গ্যালারি, সমাধান/হিসাব/রূপান্তর/গ্রাফ/সূত্র/ইতিহাস), ellipsizing removed — no "…" in the chrome.
+- **Placeholder is clearly a hint** ("এখানে অঙ্ক লিখুন…", faded), and the ✕ clear button only appears when there is text to clear.
+- 151/151 unit tests pass (8 new: question-card status labels, Bangla progress text, segmentation order).
+
 ## What's new in 1.1.2 — photo/voice/camera fixed, questions extracted cleanly
 - **Photo OCR now extracts ONLY the question(s).** A photo with many questions is segmented in reading order (1. 2. 3., ১. ২., (a) (b), ক) খ) গ), line breaks); page headers/noise are dropped. Questions appear as an editable list — tap **Solve this question**, **Next question →**, or **Solve all in order**; each answer is shown under its own question. Raw OCR garbage never fills the input box, and a whole-page/garbage input is refused with a picker instead of solving a random fragment. Input box has a ✕ clear button.
 - **OCR fixed:** `MlKit.initialize()` throws on the second call ("already initialized") — 1.1.1 called it every time, so OCR worked at most once per app run. Now initialized exactly once, one reused client, EXIF rotation applied, real error shown if it ever fails.
@@ -197,12 +206,12 @@ Note: the free tier of the AI provider has its own daily quota; if it is exhaust
 - Deferred (not in this version, no fake buttons): 3D graphing, full interactive geometry construction, double integrals, cloud sync/accounts, video explanations.
 
 ## Build from source
-Manual build, no Gradle: `./build.sh` runs the unit tests, then javac → R8 shrink → aapt2 → zipalign → apksigner, producing `build/MathBolt-1.1.2.apk`.
+Manual build, no Gradle: `./build.sh` runs the unit tests, then javac → R8 shrink → aapt2 → zipalign → apksigner, producing `build/MathBolt-1.2.0.apk`.
 - Needs JDK 17 and Android SDK 34 (build-tools 34.0.0). Point `JAVA_HOME` / `ANDROID_HOME` at yours (defaults: `~/workspace/toolchain/jdk` and `~/workspace/toolchain/android-sdk`).
 - Third-party libraries (ML Kit text recognition + AndroidX/support AARs/JARs) live in `libs/` and are **not** in this repository (binaries); see [libs/README.md](libs/README.md) for the exact list and where to download each from Google Maven / Maven Central. The debug keystore is generated by `build.sh` if missing and is not committed.
 
 ## Tests
-`tests/TestMain.java` — 143 unit tests covering the calculator, equation/calculus solver, physics and chemistry templates, unit-conversion exactness and round-trips, constant values, all 404 formula inserts, graphing (implicit circle, intersections, polar/parametric/inequality), notation variants, Bangla/Roman-Bangla/mixed parsing, and the online cross-check (a disagreeing online answer must show Conflict, never Verified). They run automatically at the start of `./build.sh`.
+`tests/TestMain.java` — 151 unit tests covering the calculator, equation/calculus solver, physics and chemistry templates, unit-conversion exactness and round-trips, constant values, all 404 formula inserts, graphing (implicit circle, intersections, polar/parametric/inequality), notation variants, Bangla/Roman-Bangla/mixed parsing, and the online cross-check (a disagreeing online answer must show Conflict, never Verified). They run automatically at the start of `./build.sh`.
 
 ---
 

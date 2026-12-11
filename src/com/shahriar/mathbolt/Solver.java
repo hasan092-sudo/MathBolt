@@ -79,6 +79,31 @@ public class Solver {
         return out;
     }
 
+    // ---------- question-card status (big solve box, v1.2.0) ----------
+    public static final int Q_WAITING = 0, Q_SOLVING = 1, Q_DONE = 2, Q_FAILED = 3;
+    public static String bnNum(int n) {
+        String[] d = {"\u09E6","\u09E7","\u09E8","\u09E9","\u09EA","\u09EB","\u09EC","\u09ED","\u09EE","\u09EF"};
+        String s = String.valueOf(n), out = "";
+        for (char c : s.toCharArray()) out += (c >= '0' && c <= '9') ? d[c - '0'] : String.valueOf(c);
+        return out;
+    }
+    public static String qStatusLabel(int status) {
+        switch (status) {
+            case Q_SOLVING: return "\u23F3 \u0989\u09A4\u09CD\u09A4\u09B0 \u09B9\u099A\u09CD\u099B\u09C7\u2026";
+            case Q_DONE: return "\u2713 \u0989\u09A4\u09CD\u09A4\u09B0 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7";
+            case Q_FAILED: return "\u26A0 \u09B8\u09AE\u09B8\u09CD\u09AF\u09BE";
+            default: return "\u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE";
+        }
+    }
+    public static String qProgressText(int done, int total) {
+        return bnNum(total) + "\u099F\u09BF\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 " + bnNum(done)
+            + "\u099F\u09BF \u09B9\u09AF\u09BC\u09C7\u099B\u09C7";
+    }
+    public static int qStatusFor(Solution s) {
+        if (s == null) return Q_FAILED;
+        return s.status == Solution.Status.UNSUPPORTED ? Q_FAILED : Q_DONE;
+    }
+
     /** True when input is a whole page / garbage dump, not one problem.
      *  Such input must never be "solved" by grabbing a random fragment. */
     public static boolean isGarbageInput(String s) {
