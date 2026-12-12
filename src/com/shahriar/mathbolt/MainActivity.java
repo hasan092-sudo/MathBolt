@@ -321,6 +321,10 @@ public class MainActivity extends Activity {
     ScrollView scroll(View v) {
         ScrollView s = new ScrollView(this);
         s.setFillViewport(true);
+        s.setBackgroundColor(BG);
+        s.setVerticalFadingEdgeEnabled(false);
+        s.setHorizontalFadingEdgeEnabled(false);
+        s.setOverScrollMode(View.OVER_SCROLL_NEVER);
         s.addView(v);
         return s;
     }
@@ -427,8 +431,14 @@ public class MainActivity extends Activity {
         // THE BIG SOLVE BOX: takes all remaining screen height, scrollable.
         resultBox = col();
         resultBox.setPadding(0, dp(6), 0, dp(16));
+        resultBox.setBackgroundColor(BG); // opaque: transparent scroll child left ghost trails (v1.4.1)
         solveScroll = new ScrollView(this);
         solveScroll.setFillViewport(false); // fillViewport + rebuilt cards overlapped (v1.2.0)
+        solveScroll.setBackgroundColor(BG);
+        solveScroll.setVerticalFadingEdgeEnabled(false); // fading edge smeared text while scrolling
+        solveScroll.setHorizontalFadingEdgeEnabled(false);
+        solveScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        solveScroll.setClipToPadding(true);
         solveScroll.addView(resultBox);
         page.addView(solveScroll, lp(-1, 0, 1));
         refreshQCards();
@@ -439,6 +449,7 @@ public class MainActivity extends Activity {
 
     void refreshQCards() {
         if (resultBox == null) return;
+        final int keepScrollY = solveScroll != null ? solveScroll.getScrollY() : 0;
         // preserve in-progress edits across rebuilds
         for (QCard qc : qCards)
             if (qc.field != null) qc.question = qc.field.getText().toString();
@@ -477,6 +488,10 @@ public class MainActivity extends Activity {
             resultBox.addView(buildQCardView(qc), cp);
         }
         resultBox.requestLayout();
+        // restore scroll after rebuild so text does not jump/ghost mid-scroll;
+        // scrollToCard() (when solving) runs after this and wins.
+        if (solveScroll != null && keepScrollY > 0)
+            solveScroll.post(() -> solveScroll.scrollTo(0, keepScrollY));
     }
 
     View buildQCardView(final QCard qc) {
@@ -518,6 +533,9 @@ public class MainActivity extends Activity {
         qc.field.setSingleLine(false); qc.field.setMinLines(2);
         qc.field.setMaxLines(30); qc.field.setVerticalScrollBarEnabled(false);
         qc.field.setNestedScrollingEnabled(false); // nested scroll mis-measured card height -> overlap
+        qc.field.setHorizontallyScrolling(false);
+        qc.field.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        qc.field.setVerticalFadingEdgeEnabled(false);
         qc.field.setBackground(roundStroke(CARD2, LINE, 12));
         qc.field.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams fp = lp(-1, -2, 0); fp.topMargin = dp(8);
@@ -564,7 +582,7 @@ public class MainActivity extends Activity {
             QCard qc = new QCard();
             qc.idx = i;
             qc.source = source;
-            qc.question = Solver.cleanSpoken(questions.get(i));
+            qc.question = Solver.compactMath(Solver.cleanSpoken(questions.get(i)));
             qc.quality = source.equals("typed") ? 100
                 : OcrQuality.qualityScore(questions.get(i));
             qCards.add(qc);
@@ -2779,11 +2797,15 @@ public class MainActivity extends Activity {
                 .setNegativeButton("বুঝেছি", null).show();
             return;
         }
+        String cleaned = Solver.compactMath(Solver.cleanSpoken(clean));
         if (problemInput != null) {
-            problemInput.setText(Solver.cleanSpoken(clean));
+            problemInput.setText(cleaned);
             problemInput.setSelection(problemInput.getText().length());
         }
-        toast("শুনেছি (" + sourceLabel + "): " + clean + "\nঠিক আছে কিনা দেখে সমাধান চাপুন।");
+        boolean recovered = !cleaned.equals(clean);
+        toast("শুনেছি (" + sourceLabel + "): " + clean
+            + (recovered ? "\nবুঝেছি: " + cleaned : "")
+            + "\nঠিক আছে কিনা দেখে সমাধান চাপুন। ভুল হলে লেখাটা ঠিক করে নিন।");
     }
     void transcribeRecording(final byte[] pcm) {
         boolean key = !getApiKey().isEmpty();
@@ -3085,7 +3107,8 @@ public class MainActivity extends Activity {
             ArrayList<String> list = (res == RESULT_OK && data != null)
                 ? data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS) : null;
             if (list != null && !list.isEmpty() && !list.get(0).trim().isEmpty()) {
-                if (problemInput != null) problemInput.setText(Solver.cleanSpoken(list.get(0)));
+                if (problemInput != null) problemInput.setText(
+                    Solver.compactMath(Solver.cleanSpoken(list.get(0))));
                 toast("শুনেছি: " + list.get(0) + "\nঠিক আছে কিনা দেখে সমাধান চাপুন।");
             } else if (voiceStage == 0) {
                 voiceStage = 1;

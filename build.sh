@@ -95,9 +95,9 @@ if [ ! -f debug.keystore ]; then
     -dname "CN=MathBolt Debug,O=Shahriar,C=BD"
 fi
 "$BT/apksigner" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android \
-  --out "$OUT/MathBolt-1.4.0.apk" "$OUT/mathbolt-aligned.apk"
-"$BT/apksigner" verify --verbose "$OUT/MathBolt-1.4.0.apk" > "$OUT/sign-verify.txt"; head -5 "$OUT/sign-verify.txt"
-"$BT/aapt" dump badging "$OUT/MathBolt-1.4.0.apk" > "$OUT/badging.txt"; head -8 "$OUT/badging.txt"
-ls -lh "$OUT/MathBolt-1.4.0.apk"
+  --out "$OUT/MathBolt-1.4.1.apk" "$OUT/mathbolt-aligned.apk"
+"$BT/apksigner" verify --verbose "$OUT/MathBolt-1.4.1.apk" > "$OUT/sign-verify.txt"; head -5 "$OUT/sign-verify.txt"
+"$BT/aapt" dump badging "$OUT/MathBolt-1.4.1.apk" > "$OUT/badging.txt"; head -8 "$OUT/badging.txt"
+ls -lh "$OUT/MathBolt-1.4.1.apk"
 echo "== verify APK (components, missing classes, native libs) =="
-python3 verify_apk.py "$OUT/MathBolt-1.4.0.apk"
+python3 verify_apk.py "$OUT/MathBolt-1.4.1.apk"

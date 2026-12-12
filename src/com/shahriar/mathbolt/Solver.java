@@ -85,45 +85,128 @@ public class Solver {
         return false;
     }
 
-    /** Clean voice transcript / OCR text into solver input. */
+    /** Clean voice transcript / OCR / typed words into solver input.
+     *  v1.4.1: the offline Bengali ASR hears English math words as Bengali
+     *  phonetics ("x square plus five x plus one equals to zero" came back
+     *  as "x কোস করার প্লাস্ট উইক্স প্লাস ওয়ান ইজিকোলেটো জিরো" on Shahriar's
+     *  phone and the solver refused it). This maps Bengali + English +
+     *  Roman-Bangla number/operator words AND the common ASR mishearings
+     *  of English math into symbols, token-wise (never inside a longer
+     *  Bengali word, so একক/দশমিক/কোসেক are not corrupted). */
     public static String cleanSpoken(String s) {
         if (s == null) return "";
         String t = " " + s.trim() + " ";
+        StringBuilder bd0 = new StringBuilder();
+        for (char c : t.toCharArray()) bd0.append(c >= '০' && c <= '৯' ? (char) ('0' + c - '০') : c);
+        t = bd0.toString();
+        boolean hadNumberWords = false;
         String[][] rep = {
-            {"স্কয়ার রুট", "sqrt"}, {"বর্গমূল", "sqrt"}, {"square root of", "sqrt"}, {"square root", "sqrt"},
+            {"স্কয়ার রুট অফ", "sqrt"}, {"স্কয়ার রুট", "sqrt"}, {"স্কোয়ার রুট", "sqrt"},
+            {"বর্গমূল", "sqrt"}, {"square root of", "sqrt"}, {"square root", "sqrt"},
             {"কিউব রুট", "cbrt"}, {"cube root", "cbrt"},
-            {"পাওয়ার", "^"}, {"to the power of", "^"}, {"to the power", "^"}, {"power", "^"},
-            {"স্কয়ার", "^2"}, {"বর্গ", "^2"}, {"squared", "^2"}, {"কিউব", "^3"}, {"ঘন", "^3"}, {"cubed", "^3"},
-            {"যোগজ", "integrate"}, {"যোগফল", "sum"},
-            {"যোগ", "+"}, {"plus", "+"}, {"বিয়োগ", "-"}, {"minus", "-"},
-            {"গুণ", "*"}, {"times", "*"}, {"multiplied by", "*"},
-            {"ভাগ", "/"}, {"divided by", "/"}, {"over", "/"},
-            {"সমান", "="}, {"equals", "="}, {"equal to", "="}, {"ইকুয়াল", "="},
-            {"পাই", "pi"}, {"ইনফিনিটি", "infinity"}, {"অসীম", "infinity"},
-            {"সাইন", "sin"}, {"কস", "cos"}, {"ট্যান", "tan"}, {"লগ", "log"}, {"লন", "ln"},
-            {"ইন্টিগ্রাল", "integrate"}, {"integral of", "integrate"}, {"integral", "integrate"},
-            {"ডেরিভেটিভ", "differentiate"}, {"অন্তরজ", "differentiate"}, {"derivative of", "differentiate"},
-            {"যোগজ", "integrate"}, {"সীমা", "limit"}, {"সমাধান", "solve"}, {"সরলীকরণ", "simplify"},
-            {"উৎপাদকে বিশ্লেষণ", "factor"}, {"বিস্তার", "expand"},
+            {"কোস করার", "^2"}, {"কস করার", "^2"}, {"কোসকার", "^2"}, {"কসকার", "^2"},
+            {"এক্সকোস করার", "x^2"}, {"এক্স কোস করার", "x^2"}, {"এক্সকোস", "x^2"}, {"এক্স কোস", "x^2"}, {"এক্সস্কয়ার", "x^2"}, {"এক্স স্কয়ার", "x^2"},
+            {"এক্সকিউব", "x^3"}, {"উইক্স", "5x"}, {"ফাইবেক্স", "5x"}, {"ফাইভেক্স", "5x"},
+            {"ওয়ানেক্স", "1x"}, {"টুয়েক্স", "2x"}, {"টুএক্স", "2x"}, {"থ্রিএক্স", "3x"},
+            {"ফোরেক্স", "4x"}, {"সিক্সেক্স", "6x"}, {"সেভেনেক্স", "7x"}, {"এইটেক্স", "8x"},
+            {"নাইনেক্স", "9x"}, {"টেনেক্স", "10x"},
+            {"ইজ ইকুয়াল টু", "="}, {"ইকুয়ালস টু", "="}, {"ইকুয়াল টু", "="},
+            {"ইজিকোলেটো", "="}, {"ইজিকোলটো", "="}, {"ইকুয়ালটো", "="}, {"ইকুয়েলটো", "="},
+            {"is equal to", "="}, {"equals to", "="}, {"equal to", "="},
+            {"ডি বাই ডি এক্স", "d/dx"}, {"ডিবাইডিএক্স", "d/dx"}, {"ডি বাই ডিএক্স", "d/dx"},
+            {"to the power of", "^"}, {"to the power", "^"}, {"পাওয়ার অফ", "^"},
+            {"মাল্টিপ্লাইড বাই", "*"}, {"multiplied by", "*"}, {"ডিভাইডেড বাই", "/"}, {"divided by", "/"},
+            {"উৎপাদকে বিশ্লেষণ", "factor"}, {"utpadoke bishleshon", "factor"},
+            {"integral of", "integrate"}, {"derivative of", "differentiate"},
+            {"মাই নাস", "-"}, {"খোলা ব্র্যাকেট", "("}, {"বন্ধ ব্র্যাকেট", ")"},
+            {"যোগফল", "sum"},
+            {"প্লাস্ট", "+"}, {"প্লাস", "+"}, {"যোগ", "+"}, {"plus", "+"}, {"jog", "+"},
+            {"মাইনাস", "-"}, {"মাইনাচ", "-"}, {"মিনাস", "-"}, {"বিয়োগ", "-"}, {"minus", "-"}, {"biyog", "-"},
+            {"ইনটু", "*"}, {"ইন্টু", "*"}, {"গুণ", "*"}, {"times", "*"}, {"gun", "*"},
+            {"ভাগ", "/"}, {"বাই", "/"}, {"over", "/"}, {"vag", "/"},
+            {"ইকুয়ালস", "="}, {"ইকুয়াল", "="}, {"সমান", "="}, {"equals", "="}, {"equal", "="}, {"soman", "="},
+            {"স্কয়ার", "^2"}, {"স্কোয়ার", "^2"}, {"এসকয়ার", "^2"}, {"ইসকয়ার", "^2"},
+            {"বর্গ", "^2"}, {"squared", "^2"}, {"square", "^2"}, {"borga", "^2"},
+            {"কিউব", "^3"}, {"ঘন", "^3"}, {"cubed", "^3"}, {"cube", "^3"},
+            {"পাওয়ার", "^"}, {"power", "^"}, {"ঘাত", "^"}, {"ghat", "^"},
+            {"রুট", "sqrt"}, {"root", "sqrt"}, {"borgomul", "sqrt"},
+            {"সাইন", "sin"}, {"কোসেক", "cosec"}, {"কস", "cos"}, {"কোস", "cos"},
+            {"ট্যান", "tan"}, {"সেক", "sec"}, {"কট", "cot"},
+            {"লগ", "log"}, {"লন", "ln"},
+            {"ইন্টিগ্রাল", "integrate"}, {"ইন্টিগ্রেট", "integrate"}, {"যোগজ", "integrate"},
+            {"integral", "integrate"}, {"integrate", "integrate"}, {"jogoj", "integrate"},
+            {"ডেরিভেটিভ", "differentiate"}, {"ডিফারেনশিয়েট", "differentiate"}, {"অন্তরজ", "differentiate"},
+            {"derivative", "differentiate"}, {"differentiate", "differentiate"}, {"ontoroj", "differentiate"},
+            {"লিমিট", "limit"}, {"সীমা", "limit"}, {"limit", "limit"}, {"sima", "limit"},
+            {"সমাধান", "solve"}, {"solve", "solve"}, {"somadhan", "solve"},
+            {"সরলীকরণ", "simplify"}, {"simplify", "simplify"}, {"sorol", "simplify"},
+            {"বিস্তার", "expand"}, {"expand", "expand"}, {"bistar", "expand"},
+            {"ফ্যাক্টোরিয়াল", "!"}, {"factorial", "!"},
+            {"পারসেন্ট", "%"}, {"শতাংশ", "%"}, {"percent", "%"},
+            {"দশমিক", "."}, {"পয়েন্ট", "."}, {"decimal point", "."},
+            {"ব্র্যাকেট", "("},
+            {"পাই", "pi"}, {"pai", "pi"}, {"থিটা", "theta"}, {"আলফা", "alpha"},
+            {"বিটা", "beta"}, {"গামা", "gamma"}, {"ডেল্টা", "delta"}, {"ল্যাম্বডা", "lambda"},
+            {"ইনফিনিটি", "infinity"}, {"অসীম", "infinity"}, {"infinity", "infinity"},
             {"এক্স", "x"}, {"ওয়াই", "y"}, {"জেড", "z"},
-            {"শূন্য", "0"}, {"এক", "1"}, {"দুই", "2"}, {"তিন", "3"}, {"চার", "4"}, {"পাঁচ", "5"},
-            {"ছয়", "6"}, {"সাত", "7"}, {"আট", "8"}, {"নয়", "9"}, {"দশ", "10"},
-            {"sixteen","16"},{"seventeen","17"},{"eighteen","18"},{"nineteen","19"},{"eleven","11"},{"twelve","12"},{"thirteen","13"},{"fourteen","14"},{"fifteen","15"},{"twenty","20"},{"thirty","30"},{"forty","40"},{"fifty","50"},{"hundred","100"},
-            {"zero", "0"}, {"one", "1"}, {"two", "2"}, {"three", "3"}, {"four", "4"}, {"five", "5"},
-            {"six", "6"}, {"seven", "7"}, {"eight", "8"}, {"nine", "9"}, {"ten", "10"},
-            {"borgomul", "sqrt"}, {"ontoroj", "differentiate"}, {"jogoj", "integrate"},
-            {"somadhan", "solve"}, {"sorol", "simplify"}, {"utpadoke bishleshon", "factor"},
-            {"bistar", "expand"}, {"sima", "limit"}, {"jog", "+"}, {"biyog", "-"}, {"gun", "*"},
-            {"vag", "/"}, {"soman", "="}, {"borga", "^2"}, {"ghat", "^"}, {"pai", "pi"},
+            {"জিরো", "0"}, {"শূন্য", "0"}, {"zero", "0"}, {"shunno", "0"},
+            {"ওয়ান", "1"}, {"এক", "1"}, {"one", "1"}, {"ek", "1"},
+            {"টু", "2"}, {"দুই", "2"}, {"two", "2"}, {"dui", "2"},
+            {"থ্রি", "3"}, {"থ্রী", "3"}, {"তিন", "3"}, {"three", "3"}, {"tin", "3"},
+            {"ফোর", "4"}, {"চার", "4"}, {"four", "4"}, {"char", "4"},
+            {"ফাইভ", "5"}, {"ফাইব", "5"}, {"পাঁচ", "5"}, {"five", "5"}, {"pach", "5"}, {"panch", "5"},
+            {"সিক্স", "6"}, {"ছিক্স", "6"}, {"ছয়", "6"}, {"six", "6"}, {"choy", "6"},
+            {"সেভেন", "7"}, {"সাত", "7"}, {"seven", "7"}, {"sat", "7"},
+            {"এইট", "8"}, {"আট", "8"}, {"eight", "8"},
+            {"নাইন", "9"}, {"নয়", "9"}, {"nine", "9"}, {"noy", "9"},
+            {"টেন", "10"}, {"দশ", "10"}, {"ten", "10"}, {"dosh", "10"},
+            {"ইলেভেন", "11"}, {"এগারো", "11"}, {"eleven", "11"},
+            {"টুয়েলভ", "12"}, {"বারো", "12"}, {"twelve", "12"},
+            {"থার্টিন", "13"}, {"তেরো", "13"}, {"thirteen", "13"},
+            {"ফোর্টিন", "14"}, {"চৌদ্দ", "14"}, {"fourteen", "14"},
+            {"ফিফটিন", "15"}, {"পনেরো", "15"}, {"fifteen", "15"},
+            {"সিক্সটিন", "16"}, {"ষোলো", "16"}, {"sixteen", "16"},
+            {"সেভেনটিন", "17"}, {"সতেরো", "17"}, {"seventeen", "17"},
+            {"এইটিন", "18"}, {"আঠারো", "18"}, {"eighteen", "18"},
+            {"নাইনটিন", "19"}, {"উনিশ", "19"}, {"nineteen", "19"},
+            {"টুয়েন্টি", "20"}, {"বিশ", "20"}, {"twenty", "20"},
+            {"থার্টি", "30"}, {"ত্রিশ", "30"}, {"thirty", "30"},
+            {"ফোর্টি", "40"}, {"চল্লিশ", "40"}, {"forty", "40"},
+            {"ফিফটি", "50"}, {"পঞ্চাশ", "50"}, {"fifty", "50"},
+            {"সিক্সটি", "60"}, {"ষাট", "60"}, {"sixty", "60"},
+            {"সেভেনটি", "70"}, {"সত্তর", "70"}, {"seventy", "70"},
+            {"এইটি", "80"}, {"আশি", "80"}, {"eighty", "80"},
+            {"নাইনটি", "90"}, {"নব্বই", "90"}, {"ninety", "90"},
+            {"হান্ড্রেড", "100"}, {"একশো", "100"}, {"শত", "100"}, {"hundred", "100"},
+            {"থাউজ্যান্ড", "1000"}, {"হাজার", "1000"}, {"thousand", "1000"},
         };
+        java.util.Arrays.sort(rep, (a, b) -> b[0].length() - a[0].length());
         for (String[] r : rep) {
             boolean latin = r[0].matches("[a-z ]+");
-            String pat = latin ? "(?i)\\b" + Pattern.quote(r[0]) + "\\b" : "(?i)" + Pattern.quote(r[0]);
-            t = t.replaceAll(pat, " " + r[1] + " ");
+            String pat = latin ? "(?i)\\b" + Pattern.quote(r[0]) + "\\b"
+                : "(?<![\\u0980-\\u09FF])" + Pattern.quote(r[0]) + "(?![\\u0980-\\u09FF])";
+            Matcher m = Pattern.compile(pat).matcher(t);
+            if (m.find()) {
+                if (r[1].matches("\\d+")) hadNumberWords = true;
+                t = m.replaceAll(" " + Matcher.quoteReplacement(r[1]) + " ");
+            }
         }
         t = t.replaceAll("\\s+", " ").trim();
-        // OCR fixes. Notation symbols ∫ Σ Π ∂ ∬ are KEPT (notationSolve reads
-        // them with their limits/subscripts); only look-alikes are normalised.
+        if (hadNumberWords) {
+            for (int i = 0; i < 3; i++) {
+                Matcher hm = Pattern.compile("\\b([1-9])\\s+(100|1000)\\b").matcher(t);
+                StringBuffer hb = new StringBuffer();
+                while (hm.find()) hm.appendReplacement(hb,
+                    String.valueOf(Integer.parseInt(hm.group(1)) * Integer.parseInt(hm.group(2))));
+                hm.appendTail(hb); t = hb.toString();
+                Matcher tm = Pattern.compile("\\b(20|30|40|50|60|70|80|90)\\s+([1-9])\\b").matcher(t);
+                StringBuffer tb = new StringBuffer();
+                while (tm.find()) tm.appendReplacement(tb,
+                    String.valueOf(Integer.parseInt(tm.group(1)) + Integer.parseInt(tm.group(2))));
+                tm.appendTail(tb); t = tb.toString();
+            }
+            t = t.replaceAll("(\\d)\\s*\\.\\s*(\\d)", "$1.$2");
+        }
         t = t.replaceAll("(?i)log([₀-₉]+)", "log_$1")
              .replaceAll("∫([₀-₉])", "∫_$1")
              .replace("√", "sqrt").replace("π", "pi")
@@ -131,17 +214,27 @@ public class Solver {
              .replace("×", "*").replace("÷", "/").replace("−", "-").replace("–", "-")
              .replace("²", "^2").replace("³", "^3").replace("⁴", "^4").replace("⁵", "^5")
              .replace("⁶", "^6").replace("⁷", "^7").replace("⁸", "^8").replace("⁹", "^9")
-             .replace("′", "'").replace("″", "''").replace("‴", "'''")
+             .replace("′", "'").replace("″", "''")
              .replace("⟶", "→").replace("➔", "→").replace("⇒", "→")
-             .replace("₀", "0").replace("₁", "1").replace("₂", "2").replace("₃", "3")
-             .replace("₄", "4").replace("₅", "5").replace("₆", "6").replace("₇", "7")
-             .replace("₈", "8").replace("₉", "9")
              .replace("dy/dx", " dy/dx ");
-        // log_₂ style: subscript digits after log_ become plain digits
-        t = t.replaceAll("(?i)log_([₀-₉]+)", "log_$1");
         StringBuilder bd = new StringBuilder();
         for (char c : t.toCharArray()) bd.append(c >= '₀' && c <= '₉' ? (char) ('0' + c - '₀') : c);
-        return bd.toString().trim();
+        return bd.toString().replaceAll("\\s+", " ").trim();
+    }
+
+    /** Compact symbolic display of a cleaned problem: "x ^2 + 5 x + 1 = 0"
+     *  -> "x^2+5x+1=0". Only when no Bengali text remains, so word problems
+     *  keep readable spacing. Shows the recovered equation in the editable
+     *  box after voice input (never auto-solved). */
+    public static String compactMath(String cleaned) {
+        if (cleaned == null) return "";
+        String t = cleaned.trim();
+        for (char c : t.toCharArray()) if (c >= 'ঀ' && c <= 'ॿ') return t;
+        if (t.matches("(?i).*(solve|differentiate|integrate|limit|simplify|factor|expand|graph|sum).*")) return t;
+        t = t.replaceAll("\\s*([+\\-*/=^(),<>])\\s*", "$1");
+        t = t.replaceAll("(\\d)\\s+([a-zA-Z])", "$1$2");
+        t = t.replaceAll("([a-zA-Z])\\s+(\\d)", "$1$2");
+        return t.replaceAll("\\s+", " ").trim();
     }
 
     /** Notation-style typed/voice/OCR input -> plain solver input:
@@ -310,8 +403,8 @@ public class Solver {
                 return mf.group(1).equalsIgnoreCase("differentiate")
                     ? differentiate(mf.group(2), bn) : integrateCmd(mf.group(2), bn);
         } catch (Expr.ParseException pe) {
-            return unsupported(t, bn, L(bn, "লেখাটি গাণিতিক রাশি হিসেবে পড়া যায়নি (" + pe.getMessage() + ")।",
-                "Could not parse this as a math expression (" + pe.getMessage() + ")."));
+            return unsupported(t, bn, L(bn, "লেখাটা অঙ্ক হিসেবে ঠিকমতো পড়া যায়নি — উপরে যা বুঝেছি তা দেখানো হয়েছে। ভুল অংশটা ঠিক করে আবার চাপুন, বা এভাবে লিখুন: x^2-5x+6=0।",
+                "This could not be read as a math problem — what I understood is shown above. Fix the wrong part and try again, or write it like: x^2-5x+6=0."));
         } catch (Exception ex) {
             return null; // let the normal dispatch try / report honestly
         }
@@ -918,8 +1011,8 @@ public class Solver {
                 default: return evalCmd(rest, bn);
             }
         } catch (Expr.ParseException pe) {
-            return unsupported(input, bn, L(bn, "লেখাটি গাণিতিক রাশি হিসেবে পড়া যায়নি (" + pe.getMessage() + ")।",
-                "Could not parse this as a math expression (" + pe.getMessage() + ")."));
+            return unsupported(input, bn, L(bn, "লেখাটা অঙ্ক হিসেবে ঠিকমতো পড়া যায়নি — উপরে যা বুঝেছি তা দেখানো হয়েছে। ভুল অংশটা ঠিক করে আবার চাপুন, বা এভাবে লিখুন: x^2-5x+6=0।",
+                "This could not be read as a math problem — what I understood is shown above. Fix the wrong part and try again, or write it like: x^2-5x+6=0."));
         } catch (Exception ex) {
             return unsupported(input, bn, L(bn, "এই আকারের অঙ্ক অফলাইনে সমাধান করা গেল না।",
                 "This form could not be solved offline."));

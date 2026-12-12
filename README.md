@@ -1,6 +1,6 @@
 # MathBolt ⚡ — BUET Math / Physics / Chemistry Solver
 
-**Version 1.4.0** · Android 8.0+ (minSdk 26) · Whole direct-install APK (not split) · **Completely free and unlimited — no premium, no paywall, no usage cap, nothing locked.**
+**Version 1.4.1** · Android 8.0+ (minSdk 26) · Whole direct-install APK (not split) · **Completely free and unlimited — no premium, no paywall, no usage cap, nothing locked.**
 
 MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission level — by **typing, voice, or photo** — with step-by-step solutions. It works **fully offline** on the phone itself, and also has an **online mode** for hard word problems and proofs. **Bangla and English run together with no language selection**: however you type or speak (Bangla script, English, Roman Bangla, or mixed), it understands and answers in that language automatically.
 
@@ -30,6 +30,7 @@ MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission
 - [Statistics, triangle solver, number theory](#statistics-triangle-solver-number-theory)
 - [History, favorites, themes, sharing](#history-favorites-themes-sharing)
 - [Online mode setup (your own free key)](#online-mode-setup-your-own-free-key)
+- [What's new in 1.4.1](#whats-new-in-141--spoken-math-understood-clean-scrolling)
 - [What's new in 1.4.0](#whats-new-in-140--own-voice-pipeline-no-google-voice-dependence)
 - [What's new in 1.3.0](#whats-new-in-130--banglaenglish-ocr-crop-no-garbage-answers)
 - [What's new in 1.2.0](#whats-new-in-120--big-solve-box-question-cards-ocrvoice-really-fixed)
@@ -43,7 +44,7 @@ MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission
 ---
 
 ## Install
-1. Open the [latest release](../../releases/latest) and download `MathBolt-1.4.0.apk` (about 49 MB — includes the bundled Bangla+English OCR pack and the offline Bengali speech runtime; the ~90 MB Bengali voice model itself is a one-time in-app download, then offline forever).
+1. Open the [latest release](../../releases/latest) and download `MathBolt-1.4.1.apk` (about 49 MB — includes the bundled Bangla+English OCR pack and the offline Bengali speech runtime; the ~90 MB Bengali voice model itself is a one-time in-app download, then offline forever).
 2. Tap the downloaded file. If Android asks, allow **Install unknown apps** for your browser/file manager (this is normal for direct APK installs outside Play Store).
 3. Tap **Install**, then **Open**. No account, no sign-up, nothing to pay.
 4. Updating: install the newer APK over the old one — your history, favorites and settings stay.
@@ -97,7 +98,7 @@ MathBolt does **not** depend on the phone's Google voice service — on some pho
 - **Auto/Online + your API key:** the WAV recording goes to your own provider (Gemini audio understanding, or OpenAI-compatible `input_audio`) with a transcribe-only prompt — Bangla, English and mixed math exactly, symbols preserved. Usually the most accurate path.
 - **Offline:** a real on-device Bengali ASR pack — **sherpa-onnx streaming Zipformer (Vosk Bengali model, Apache-2.0)**, auto-downloaded once in-app (~90 MB, progress shown, size-verified; Wi-Fi recommended), then **offline forever**, no Google service involved. Honest quality: the model reports ~18% WER on Common Voice / ~33% on Banspeech, so Bangla math dictation is usable but the transcript must be checked — online is better when available.
 - **System voice UI** remains only as a last fallback.
-Spoken math words (বর্গমূল/square root, স্কয়ার/squared, যোগ-বিয়োগ, Bangla+English numbers, integral/derivative words) are converted to symbols; the transcript lands **editable** in the problem box and is **never auto-solved** — garbage/silent/too-short recordings are refused with a specific message instead of a wrong answer. Settings shows the offline pack status with download/repair.
+Spoken math words are converted to symbols with a strong normalization layer (1.4.1): Bengali, English and Roman-Bangla number/operator/function words (জিরো/ওয়ান/টুয়েন্টি ফাইভ, প্লাস/মাইনাস/ইকুয়াল, স্কয়ার/কিউব/রুট/পাওয়ার, সাইন/কস/ট্যান/লগ/লন, পাই/থিটা, এক্স/ওয়াই/জেড) **and the common ways the offline Bengali recognizer mishears English math** (কোস করার = square, প্লাস্ট = plus, উইক্স = 5x, ইজিকোলেটো = equals to) — so "x square plus five x plus one equals to zero" is recovered as `x^2+5x+1=0` in the box even when the transcript itself is Bengali phonetics. The same normalization works for typed Bangla/Roman math words; the transcript lands **editable** in the problem box and is **never auto-solved** — garbage/silent/too-short recordings are refused with a specific message instead of a wrong answer. Settings shows the offline pack status with download/repair.
 ## Photo input (offline OCR)
 Tap the camera to photograph a problem or pick one from the gallery. Text recognition uses a **bundled ML Kit model inside the APK**, so it works in airplane mode with no download. Only the **question(s)** are extracted, in reading order, as cards in the big solve box (see below); each is **editable** and you confirm it before solving.
 - Printed text reads best; handwriting can be weak — that is exactly why the read problem is always shown for confirmation first.
@@ -169,6 +170,11 @@ Online mode uses **your own** API key — no secret is embedded in the APK, and 
 4. Set the header mode to **Auto** or **Online**. Never share your key with anyone; it stays on your device.
 Note: the free tier of the AI provider has its own daily quota; if it is exhausted the app says so and offline mode keeps working.
 
+## What's new in 1.4.1 — spoken math understood, clean scrolling
+- **Voice math now understood even when the offline Bengali recognizer mishears English:** speaking "x square plus five x plus one equals to zero" came back from the Bengali ASR as Bengali phonetics ("x কোস করার প্লাস্ট উইক্স প্লাস ওয়ান ইজিকোলেটো জিরো") and the solver refused it. 1.4.1 adds a strong spoken-math normalization layer: Bengali + English + Roman-Bangla number words (জিরো/শূন্য/zero, ওয়ান/এক/one … টুয়েন্টি/বিশ/twenty, হান্ড্রেড/hundred, compound numbers like টুয়েন্টি ফাইভ = 25), operators (প্লাস/প্লাস্ট +, মাইনাস/মাইনাচ −, ইকুয়াল/ইজিকোলেটো/সমান =, ইনটু ×, বাই/ভাগ ÷, স্কয়ার/কোস করার ^2, কিউব ^3, রুট √, পাওয়ার ^), functions/constants (সাইন sin, কস cos, ট্যান tan, লগ log, লন ln, ডেরিভেটিভ, ইন্টিগ্রাল, লিমিট, পাই π, থিটা θ), variables (এক্স x, ওয়াই y, জেড z) and fused mishearings (উইক্স = 5x, এক্সকোস = x^2). The recovered equation (e.g. `x^2+5x+1=0`) is shown **editable** in the box — still never auto-solved — and the same normalization applies to typed Bangla/Roman math words. If something still cannot be read, the app shows its best-effort cleaned text with a plain hint instead of parser jargon.
+- **Solve-area scrolling ghosting fixed:** the scroll view's fading edge smeared text while scrolling, transparent scroll backgrounds left trails, and card rebuilds during smooth-scroll overlapped old/new text. Backgrounds are now opaque, fading edges/overscroll glow are off, and scroll position is preserved across rebuilds.
+- 196/196 unit tests pass (14 new spoken-math tests, including the exact misheard transcript from a real phone, Bangla/English/Roman variants solving to verified roots, and honest garbage refusal without jargon).
+
 ## What's new in 1.4.0 — own voice pipeline, no Google-voice dependence
 - **Voice rebuilt from the root:** the phone's Google recognition service was broken (error 5 in every version), so MathBolt now **records itself** (AudioRecord 16 kHz mono, recording sheet with live waveform/timer/stop/cancel, max 60 s) and transcribes with **your own online key** (Gemini audio / OpenAI-compatible) in Auto/Online, or the **offline Bengali ASR pack** (sherpa-onnx Zipformer, Vosk bn, ~90 MB one-time in-app download with progress + size verification, then offline forever) in Offline/Auto. System recognizer is only a last fallback. Transcript is editable, never auto-solved; silent/too-short/garbage speech is refused honestly.
 - APK is ~49 MB now: the sherpa-onnx + ONNX Runtime native libraries are genuinely inside (the 90 MB voice model is the separate one-time download). Nothing cut, no fake padding.
@@ -225,12 +231,12 @@ Note: the free tier of the AI provider has its own daily quota; if it is exhaust
 - Deferred (not in this version, no fake buttons): 3D graphing, full interactive geometry construction, double integrals, cloud sync/accounts, video explanations.
 
 ## Build from source
-Manual build, no Gradle: `./build.sh` runs the unit tests, then javac → R8 shrink → aapt2 → zipalign → apksigner, producing `build/MathBolt-1.4.0.apk`.
+Manual build, no Gradle: `./build.sh` runs the unit tests, then javac → R8 shrink → aapt2 → zipalign → apksigner, producing `build/MathBolt-1.4.1.apk`.
 - Needs JDK 17 and Android SDK 34 (build-tools 34.0.0). Point `JAVA_HOME` / `ANDROID_HOME` at yours (defaults: `~/workspace/toolchain/jdk` and `~/workspace/toolchain/android-sdk`).
 - Third-party libraries (ML Kit text recognition + AndroidX/support AARs/JARs) live in `libs/` and are **not** in this repository (binaries); see [libs/README.md](libs/README.md) for the exact list and where to download each from Google Maven / Maven Central. The debug keystore is generated by `build.sh` if missing and is not committed.
 
 ## Tests
-`tests/TestMain.java` — 169 unit tests covering the calculator, equation/calculus solver, physics and chemistry templates, unit-conversion exactness and round-trips, constant values, all 404 formula inserts, graphing (implicit circle, intersections, polar/parametric/inequality), notation variants, Bangla/Roman-Bangla/mixed parsing, and the online cross-check (a disagreeing online answer must show Conflict, never Verified). They run automatically at the start of `./build.sh`.
+`tests/TestMain.java` — 196 unit tests covering the calculator, equation/calculus solver, physics and chemistry templates, unit-conversion exactness and round-trips, constant values, all 404 formula inserts, graphing (implicit circle, intersections, polar/parametric/inequality), notation variants, Bangla/Roman-Bangla/mixed parsing, and the online cross-check (a disagreeing online answer must show Conflict, never Verified). They run automatically at the start of `./build.sh`.
 
 ---
 

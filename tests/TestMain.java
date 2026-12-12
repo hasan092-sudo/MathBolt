@@ -449,6 +449,50 @@ public class TestMain {
         check("pack truncated rejected", !VoicePipeline.packFileOk(0, 1000000)
             && VoicePipeline.packFileOk(0, VoicePipeline.PACK_SIZES[0]), "");
         check("spoken mixed symbols", Solver.cleanSpoken("x স্কয়ার plus পাঁচ equals দশ").contains("^2"), Solver.cleanSpoken("x স্কয়ার plus পাঁচ equals দশ"));
+
+        // --- spoken-math normalization (v1.4.1): ASR hears English math as
+        // Bengali phonetics; Shahriar's exact phone transcript must recover ---
+        String vid = "x কোস করার প্লাস্ট উইক্স প্লাস ওয়ান ইজিকোলেটো জিরো";
+        check("video transcript normalizes", Solver.compactMath(Solver.cleanSpoken(vid)).equals("x^2+5x+1=0"),
+            Solver.cleanSpoken(vid));
+        Solution vidSol = solve(vid);
+        check("video equation solves verified", vidSol.status == Solution.Status.VERIFIED
+            && ansContains(vidSol, "0.2087"), vidSol.answer + " " + vidSol.status);
+        String vid2 = "এক্সকোস করার প্লাস্ট উইক্স প্লাস ওয়ান ইজিকোলেটো জিরো";
+        check("video toast variant normalizes", Solver.compactMath(Solver.cleanSpoken(vid2)).equals("x^2+5x+1=0"),
+            Solver.cleanSpoken(vid2));
+        check("bangla words equation", Solver.compactMath(Solver.cleanSpoken(
+            "এক্স স্কয়ার মাইনাস ফাইভ এক্স প্লাস সিক্স সমান জিরো")).equals("x^2-5x+6=0"),
+            Solver.cleanSpoken("এক্স স্কয়ার মাইনাস ফাইভ এক্স প্লাস সিক্স সমান জিরো"));
+        Solution bw = solve("এক্স স্কয়ার মাইনাস ফাইভ এক্স প্লাস সিক্স সমান জিরো");
+        check("bangla words roots 2,3", bw.status == Solution.Status.VERIFIED
+            && ansContains(bw, "3") && ansContains(bw, "2"), bw.answer);
+        check("english words equation", Solver.compactMath(Solver.cleanSpoken(
+            "x square minus five x plus six equals zero")).equals("x^2-5x+6=0"),
+            Solver.cleanSpoken("x square minus five x plus six equals zero"));
+        check("roman bangla equation", Solver.compactMath(Solver.cleanSpoken(
+            "x square minus pach x plus choy soman shunno")).equals("x^2-5x+6=0"),
+            Solver.cleanSpoken("x square minus pach x plus choy soman shunno"));
+        check("native bangla numbers", Solver.compactMath(Solver.cleanSpoken(
+            "এক্স বর্গ বিয়োগ পাঁচ এক্স যোগ ছয় সমান শূন্য")).equals("x^2-5x+6=0"),
+            Solver.cleanSpoken("এক্স বর্গ বিয়োগ পাঁচ এক্স যোগ ছয় সমান শূন্য"));
+        check("misheard minus/equals", Solver.compactMath(Solver.cleanSpoken(
+            "x স্কোয়ার মাইনাচ টু এক্স প্লাস ওয়ান ইকুয়ালটো জিরো")).equals("x^2-2x+1=0"),
+            Solver.cleanSpoken("x স্কোয়ার মাইনাচ টু এক্স প্লাস ওয়ান ইকুয়ালটো জিরো"));
+        check("spoken trig", Solver.cleanSpoken("সাইন থিটা প্লাস কস থিটা").contains("sin")
+            && Solver.cleanSpoken("সাইন থিটা প্লাস কস থিটা").contains("cos")
+            && Solver.cleanSpoken("সাইন থিটা").contains("theta"), Solver.cleanSpoken("সাইন থিটা প্লাস কস থিটা"));
+        check("spoken root/log/pi", Solver.cleanSpoken("রুট টু প্লাস লগ হান্ড্রেড প্লাস পাই").contains("sqrt")
+            && Solver.cleanSpoken("লগ হান্ড্রেড").contains("100")
+            && Solver.cleanSpoken("পাই").contains("pi"), Solver.cleanSpoken("রুট টু প্লাস লগ হান্ড্রেড প্লাস পাই"));
+        check("spoken twenty five", Solver.cleanSpoken("টুয়েন্টি ফাইভ প্লাস ফাইভ").contains("25"),
+            Solver.cleanSpoken("টুয়েন্টি ফাইভ প্লাস ফাইভ"));
+        check("spoken into/by/power", Solver.cleanSpoken("টু ইনটু থ্রি").contains("*")
+            && Solver.cleanSpoken("টেন বাই টু").contains("/")
+            && Solver.cleanSpoken("x পাওয়ার ফোর").contains("^"), Solver.cleanSpoken("টু ইনটু থ্রি"));
+        Solution garb = solve("কোস করার প্লাস্ট উইক্স ব্লাব্লা");
+        check("garbage honest no jargon", garb.status == Solution.Status.UNSUPPORTED
+            && !garb.toText(true).contains("bad character"), garb.toText(true));
         System.out.println("\n==== " + pass + " passed, " + fail + " failed ====");
         if (fail > 0) System.exit(1);
     }
