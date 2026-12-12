@@ -158,8 +158,52 @@ public class Online {
         t.start();
     }
 
+
+    /** Online voice (v1.4.0): transcribe a WAV recording with the user's own
+     *  key. Own AudioRecord pipeline — no dependence on the phone's Google
+     *  recognition service (error 5 on Shahriar's phone). Transcribe-only;
+     *  the caller shows the text editable and never auto-solves it. */
+    public static void transcribeAudioAsync(final String provider, final String endpoint,
+                                  final String model, final String apiKey,
+                                  final String wavBase64, final TextCallback cb) {
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                try {
+                    String err = validate(provider, apiKey, true);
+                    if (err != null) { cb.onError(err); return; }
+                    String prompt = "Transcribe this audio EXACTLY as spoken. The speaker uses "
+                        + "Bangla, English, or mixed Bangla-English, usually dictating a "
+                        + "math/physics/chemistry problem. Write Bangla words in Bengali script, "
+                        + "English words in English, numbers as digits, and math symbols as "
+                        + "symbols (+ - * / = ^ sqrt integral derivative pi theta) where clearly "
+                        + "spoken. Output ONLY the transcript, no explanation, no solving. "
+                        + "If there is no clear speech, reply exactly: NO_SPEECH";
+                    String text = requestMedia(provider, endpoint, model, apiKey, prompt,
+                            "audio/wav", wavBase64, true);
+                    String clean = VoicePipeline.cleanTranscript(text);
+                    if (clean.isEmpty()) {
+                        cb.onError("\u09AD\u09AF\u09BC\u09C7\u09B8\u09C7 \u09B8\u09CD\u09AA\u09B7\u09CD\u099F \u0995\u09CB\u09A8\u09CB \u0985\u0999\u09CD\u0995 \u09B6\u09CB\u09A8\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964 \u0986\u09AC\u09BE\u09B0 \u09B8\u09CD\u09AA\u09B7\u09CD\u099F \u0995\u09B0\u09C7, \u0995\u09BE\u099B\u09C7 \u09A5\u09C7\u0995\u09C7 \u09AC\u09B2\u09C1\u09A8\u0964");
+                        return;
+                    }
+                    cb.onText(clean);
+                } catch (OnlineError e) {
+                    cb.onError(e.getMessage());
+                } catch (Exception e) {
+                    cb.onError("\u0985\u09A8\u09B2\u09BE\u0987\u09A8\u09C7 \u09AD\u09AF\u09BC\u09C7\u09B8 \u09B6\u09CB\u09A8\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964 \u0986\u09AC\u09BE\u09B0 \u099A\u09C7\u09B7\u09CD\u099F\u09BE \u0995\u09B0\u09C1\u09A8, \u09AC\u09BE \u0985\u09AB\u09B2\u09BE\u0987\u09A8 \u09AA\u09CD\u09AF\u09BE\u0995 \u09A6\u09BF\u09AF\u09BC\u09C7 \u09B6\u09C1\u09A8\u09C1\u09A8\u0964");
+                }
+            }
+        }, "mathbolt-voice-online");
+        t.start();
+    }
     private static String requestImage(String provider, String endpoint, String model,
                                   String apiKey, String prompt, String jpegBase64)
+            throws OnlineError {
+        return requestMedia(provider, endpoint, model, apiKey, prompt,
+                "image/jpeg", jpegBase64, false);
+    }
+    private static String requestMedia(String provider, String endpoint, String model,
+                                  String apiKey, String prompt, String mime,
+                                  String mediaBase64, boolean audio)
             throws OnlineError {
         boolean gemini = "gemini".equals(provider.trim().toLowerCase());
         String useModel = (model == null || model.trim().isEmpty())
@@ -173,7 +217,7 @@ public class Online {
             if (gemini) {
                 JSONObject textPart = new JSONObject(); textPart.put("text", prompt);
                 JSONObject inline = new JSONObject();
-                inline.put("mime_type", "image/jpeg"); inline.put("data", jpegBase64);
+                inline.put("mime_type", mime); inline.put("data", mediaBase64);
                 JSONObject imgPart = new JSONObject(); imgPart.put("inline_data", inline);
                 JSONArray parts = new JSONArray(); parts.put(textPart); parts.put(imgPart);
                 JSONObject content = new JSONObject(); content.put("parts", parts);
@@ -183,8 +227,16 @@ public class Online {
                 body = root.toString();
             } else {
                 JSONObject textPart = new JSONObject(); textPart.put("type", "text"); textPart.put("text", prompt);
-                JSONObject imgUrl = new JSONObject(); imgUrl.put("url", "data:image/jpeg;base64," + jpegBase64);
-                JSONObject imgPart = new JSONObject(); imgPart.put("type", "image_url"); imgPart.put("image_url", imgUrl);
+                JSONObject imgPart = new JSONObject();
+                if (audio) {
+                    JSONObject ia = new JSONObject();
+                    ia.put("data", mediaBase64); ia.put("format", "wav");
+                    imgPart.put("type", "input_audio"); imgPart.put("input_audio", ia);
+                } else {
+                    JSONObject imgUrl = new JSONObject();
+                    imgUrl.put("url", "data:" + mime + ";base64," + mediaBase64);
+                    imgPart.put("type", "image_url"); imgPart.put("image_url", imgUrl);
+                }
                 JSONArray content = new JSONArray(); content.put(textPart); content.put(imgPart);
                 JSONObject msg = new JSONObject(); msg.put("role", "user"); msg.put("content", content);
                 JSONArray messages = new JSONArray(); messages.put(msg);

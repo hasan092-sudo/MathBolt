@@ -82,7 +82,6 @@ public class MainActivity extends Activity {
     LinearLayout tapeBox, sliderBox;
     java.util.Map<Character, Double> paramVals = new java.util.LinkedHashMap<>();
     // voice/photo
-    SpeechRecognizer recognizer;
     int voiceGen = 0;
     Uri cameraUri;
     java.io.File cameraFile;
@@ -2615,20 +2614,364 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ================= VOICE (offline-first, staged fallback) =================
-    // ERROR_CLIENT (5) on real phones came from: destroyed recognizer's stale
-    // callback, on-device recognizer with an unsupported language, and
-    // EXTRA_PREFER_OFFLINE with no offline pack. Fix: generation guard so
-    // stale callbacks are ignored, cancel+destroy+null between attempts,
-    // staged fallback on-device bn -> regular bn -> regular en -> system
-    // voice UI, with a delay between attempts.
+    // ================= VOICE (own pipeline v1.4.0) =================
+    // Root cause of repeated error 5: this phone has no working Google
+    // recognition service, so system UI + in-app SpeechRecognizer both die
+    // (ERROR_CLIENT). Architecture change: record ourselves (AudioRecord
+    // 16 kHz mono), transcribe via (a) user's own online key (Gemini audio /
+    // OpenAI-compatible), or (b) offline Bengali ASR pack (sherpa-onnx
+    // streaming Zipformer, Vosk bn, auto-downloaded once ~90 MB, then
+    // offline forever). System recognizer = last fallback only.
+    android.media.AudioRecord audioRec;
+    Thread recThread;
+    volatile boolean recording = false;
+    java.io.ByteArrayOutputStream pcmBuf;
+    double recPeak = 0;
+    long recStartMs = 0;
+    AlertDialog recDialog;
+    TextView recTimer, recStatus;
+    LinearLayout waveBox;
+    java.util.List<Double> waveLevels = new ArrayList<>();
+    com.k2fsa.sherpa.onnx.OnlineRecognizer asrRecognizer;
+
     void startVoice() {
-        voiceStage = 0;
-        if (!launchSystemVoice("bn-BD")) {
-            voiceStage = 1;
-            if (!launchSystemVoice("en-US")) startInAppVoice();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
+            return;
+        }
+        showRecordingSheet();
+    }
+    String voicePathLabel() {
+        boolean key = !getApiKey().isEmpty();
+        if (!mode.equals("offline") && key) return "অনলাইনে শোনা হবে (নিজের key) · বাংলা+English মিশিয়ে বলুন";
+        if (asrPackReady()) return "অফলাইনে শোনা হবে (বাংলা প্যাক) · বাংলা+English মিশিয়ে বলুন";
+        if (mode.equals("offline")) return "অফলাইন বাংলা প্যাক নেই — রেকর্ডের পর নামানোর সুযোগ আসবে";
+        return "key/প্যাক নেই — রেকর্ডের পর বেছে নিতে পারবেন";
+    }
+    void showRecordingSheet() {
+        LinearLayout sheet = col();
+        sheet.setPadding(dp(22), dp(18), dp(22), dp(18));
+        sheet.setBackgroundColor(CARD);
+        TextView title = tv("🎤 অঙ্কটা বলুন", 20, INK, true);
+        title.setGravity(Gravity.CENTER);
+        sheet.addView(title);
+        recStatus = tv(voicePathLabel(), 13, MUTED, false);
+        recStatus.setGravity(Gravity.CENTER);
+        recStatus.setPadding(0, dp(6), 0, dp(10));
+        sheet.addView(recStatus);
+        waveBox = row();
+        waveBox.setGravity(Gravity.CENTER);
+        waveBox.setMinimumHeight(dp(64));
+        sheet.addView(waveBox, lp(-1, dp(64), 0));
+        recTimer = tv("0:00 / 1:00", 16, ACCENT, true);
+        recTimer.setGravity(Gravity.CENTER);
+        recTimer.setPadding(0, dp(8), 0, dp(12));
+        sheet.addView(recTimer);
+        LinearLayout btns = row();
+        Button cancel = btn("বাতিল", CARD2, INK, 16);
+        Button stop = btn("⏹ থামুন · শুনুন", ACCENT, 0xFF1A1200, 16);
+        LinearLayout.LayoutParams cp = lp(0, dp(56), 1); cp.rightMargin = dp(8);
+        btns.addView(cancel, cp);
+        btns.addView(stop, lp(0, dp(56), 1));
+        sheet.addView(btns);
+        sheet.addView(tv("বলার পর লেখাটা বাক্সে আসবে — ঠিক আছে কিনা দেখে সমাধান চাপুন। নিজে থেকে সমাধান হবে না।",
+            12, MUTED, false));
+        recDialog = new AlertDialog.Builder(this).setView(sheet).setCancelable(false).create();
+        cancel.setOnClickListener(v -> { stopRecording(false); recDialog.dismiss(); });
+        stop.setOnClickListener(v -> { recDialog.dismiss(); stopRecording(true); });
+        recDialog.show();
+        beginCapture();
+    }
+    void drawWave() {
+        if (waveBox == null) return;
+        waveBox.removeAllViews();
+        int bars = 28;
+        for (int i = 0; i < bars; i++) {
+            double lv = waveLevels.isEmpty() ? 0.05
+                : waveLevels.get(Math.max(0, waveLevels.size() - bars + i) % waveLevels.size());
+            View bar = new View(this);
+            bar.setBackground(round(lv > 0.55 ? ACCENT : ACCENT2, 4));
+            LinearLayout.LayoutParams p = lp(dp(5), Math.max(dp(6), (int) (dp(56) * Math.min(1, lv + 0.08))), 0);
+            p.leftMargin = dp(2); p.rightMargin = dp(2);
+            p.gravity = Gravity.CENTER_VERTICAL;
+            waveBox.addView(bar, p);
         }
     }
+    void beginCapture() {
+        try {
+            int minBuf = android.media.AudioRecord.getMinBufferSize(
+                VoicePipeline.SAMPLE_RATE,
+                android.media.AudioFormat.CHANNEL_IN_MONO,
+                android.media.AudioFormat.ENCODING_PCM_16BIT);
+            audioRec = new android.media.AudioRecord(
+                android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                VoicePipeline.SAMPLE_RATE,
+                android.media.AudioFormat.CHANNEL_IN_MONO,
+                android.media.AudioFormat.ENCODING_PCM_16BIT,
+                Math.max(minBuf, VoicePipeline.SAMPLE_RATE));
+            if (audioRec.getState() != android.media.AudioRecord.STATE_INITIALIZED)
+                throw new IllegalStateException("AudioRecord init failed");
+            pcmBuf = new java.io.ByteArrayOutputStream();
+            waveLevels.clear(); recPeak = 0; recording = true;
+            recStartMs = System.currentTimeMillis();
+            audioRec.startRecording();
+            recThread = new Thread(() -> {
+                byte[] buf = new byte[3200]; // 100 ms
+                while (recording) {
+                    int n = audioRec.read(buf, 0, buf.length);
+                    if (n > 0) {
+                        synchronized (pcmBuf) { pcmBuf.write(buf, 0, n); }
+                        double lv = VoicePipeline.rmsLevel(buf, n);
+                        recPeak = Math.max(recPeak, lv);
+                        final long elapsed = System.currentTimeMillis() - recStartMs;
+                        runOnUiThread(() -> {
+                            waveLevels.add(lv);
+                            if (waveLevels.size() > 200) waveLevels.remove(0);
+                            drawWave();
+                            if (recTimer != null)
+                                recTimer.setText(String.format(Locale.US, "%d:%02d / 1:00",
+                                    elapsed / 60000, (elapsed / 1000) % 60));
+                        });
+                        if (elapsed >= VoicePipeline.MAX_SECONDS * 1000L) {
+                            runOnUiThread(() -> {
+                                if (recDialog != null) recDialog.dismiss();
+                                stopRecording(true);
+                            });
+                            break;
+                        }
+                    }
+                }
+            }, "mathbolt-record");
+            recThread.start();
+        } catch (Throwable t) {
+            recording = false;
+            if (recDialog != null) recDialog.dismiss();
+            showRealError("মাইক্রোফোন চালু করা গেল না", t);
+        }
+    }
+    void stopRecording(boolean transcribe) {
+        if (!recording && audioRec == null) return;
+        recording = false;
+        try { if (audioRec != null) { audioRec.stop(); audioRec.release(); } }
+        catch (Throwable ignored) {}
+        audioRec = null;
+        if (!transcribe) return;
+        final byte[] pcm;
+        synchronized (pcmBuf) { pcm = pcmBuf.toByteArray(); }
+        long ms = pcm.length * 1000L / (VoicePipeline.SAMPLE_RATE * 2);
+        if (VoicePipeline.tooShort(ms)) {
+            toast("খুব ছোট রেকর্ড হয়েছে। অঙ্কটা পুরোটা বলে তারপর থামুন চাপুন।");
+            return;
+        }
+        if (VoicePipeline.silent(recPeak)) {
+            toast("কোনো শব্দ শোনা যায়নি। মাইক্রোফোনের কাছে, স্পষ্ট করে আবার বলুন।");
+            return;
+        }
+        transcribeRecording(pcm);
+    }
+    void applyTranscript(String raw, String sourceLabel) {
+        String clean = VoicePipeline.cleanTranscript(raw);
+        if (!VoicePipeline.looksLikeProblem(clean)) {
+            new AlertDialog.Builder(this).setTitle("ঠিকমতো শোনা যায়নি")
+                .setMessage("শোনা লেখাটা অঙ্কের মতো লাগছে না: \"" + clean
+                    + "\"\n\nআবার স্পষ্ট করে বলুন, বা লিখে/ছবিতে অঙ্ক দিন। ভুল লেখা থেকে উত্তর বানানো হবে না।")
+                .setPositiveButton("আবার বলুন", (d, w) -> startVoice())
+                .setNegativeButton("বুঝেছি", null).show();
+            return;
+        }
+        if (problemInput != null) {
+            problemInput.setText(Solver.cleanSpoken(clean));
+            problemInput.setSelection(problemInput.getText().length());
+        }
+        toast("শুনেছি (" + sourceLabel + "): " + clean + "\nঠিক আছে কিনা দেখে সমাধান চাপুন।");
+    }
+    void transcribeRecording(final byte[] pcm) {
+        boolean key = !getApiKey().isEmpty();
+        if (!mode.equals("offline") && key) {
+            final AlertDialog pd = progressDialog("🎤 অনলাইনে শোনা হচ্ছে…");
+            String b64 = android.util.Base64.encodeToString(
+                VoicePipeline.toWav(pcm, pcm.length, VoicePipeline.SAMPLE_RATE),
+                android.util.Base64.NO_WRAP);
+            Online.transcribeAudioAsync(prefs.getString("provider", "gemini"),
+                prefs.getString("endpoint", ""), prefs.getString("model", ""),
+                getApiKey(), b64, new Online.TextCallback() {
+                    public void onText(String text) {
+                        runOnUiThread(() -> { pd.dismiss(); applyTranscript(text, "অনলাইন"); });
+                    }
+                    public void onError(String msg) {
+                        runOnUiThread(() -> {
+                            pd.dismiss();
+                            if (asrPackReady()) {
+                                toast("অনলাইনে শোনা যায়নি, অফলাইন প্যাকে শুনছি…");
+                                transcribeOffline(pcm);
+                            } else voiceFallbackDialog(pcm, msg);
+                        });
+                    }
+                });
+        } else if (asrPackReady()) {
+            transcribeOffline(pcm);
+        } else {
+            voiceFallbackDialog(pcm, mode.equals("offline")
+                ? "অফলাইন মোডে বাংলা ভয়েস প্যাক লাগবে (একবার ~৯০ MB নামালে তারপর ইন্টারনেট ছাড়াই চলবে)।"
+                : "ভয়েস শুনতে হয় নিজের API key (অনলাইন), নয়তো অফলাইন বাংলা প্যাক (~৯০ MB, একবার) লাগবে।");
+        }
+    }
+    AlertDialog progressDialog(String msg) {
+        android.app.ProgressDialog pd = new android.app.ProgressDialog(this);
+        pd.setMessage(msg); pd.setCancelable(false); pd.show();
+        return pd;
+    }
+    void voiceFallbackDialog(final byte[] pcm, String why) {
+        new AlertDialog.Builder(this).setTitle("🎤 ভয়েস শোনার উপায় বেছে নিন")
+            .setMessage(why + "\n\nএই ফোনের Google ভয়েস সার্ভিস কাজ করছে না (error 5), তাই MathBolt নিজে রেকর্ড করে শোনে।")
+            .setPositiveButton("⬇ অফলাইন বাংলা প্যাক (~৯০ MB)", (d, w) ->
+                downloadAsrPack(() -> transcribeOffline(pcm)))
+            .setNeutralButton("API key বসাই", (d, w) -> showSettings())
+            .setNegativeButton("সিস্টেম ভয়েস চেষ্টা", (d, w) -> {
+                voiceStage = 0;
+                if (!launchSystemVoice("bn-BD") && !launchSystemVoice("en-US"))
+                    toast("সিস্টেম ভয়েস এই ফোনে নেই। প্যাক বা key-ই উপায়।");
+            }).show();
+    }
+    // ---- offline Bengali ASR pack (sherpa-onnx Zipformer, Vosk bn) ----
+    java.io.File asrDir() { return new java.io.File(getFilesDir(), "asr-bn"); }
+    boolean asrPackReady() {
+        for (int i = 0; i < VoicePipeline.PACK_FILES.length; i++) {
+            java.io.File f = new java.io.File(asrDir(), VoicePipeline.PACK_FILES[i]);
+            if (!f.exists() || !VoicePipeline.packFileOk(i, f.length())) return false;
+        }
+        return true;
+    }
+    String asrPackStatus() {
+        return asrPackReady()
+            ? "✓ অফলাইন বাংলা ভয়েস প্যাক তৈরি আছে (sherpa-onnx Zipformer, ~৯০ MB)। ইন্টারনেট ছাড়াই বাংলা-ইংরেজি মিশিয়ে বলা যাবে; লেখাটা সবসময় যাচাই করে নিন।"
+            : "অফলাইন বাংলা ভয়েস প্যাক এখনো নামানো হয়নি। একবার ~৯০ MB নামালে তারপর ইন্টারনেট ছাড়াই চলবে (Wi-Fi-তে নামানো ভালো)। অনলাইন key থাকলে প্যাক ছাড়াই ভয়েস চলবে, আর অনলাইনে শোনা সাধারণত বেশি নিখুঁত।";
+    }
+    void downloadAsrPack(final Runnable onDone) {
+        final android.app.ProgressDialog pd = new android.app.ProgressDialog(this);
+        pd.setTitle("অফলাইন বাংলা ভয়েস প্যাক");
+        pd.setMessage("নামানো হচ্ছে… (~৯০ MB, একবারই; তারপর অফলাইন)");
+        pd.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
+        pd.setMax(100); pd.setCancelable(false); pd.show();
+        new Thread(() -> {
+            String error = null;
+            try {
+                java.io.File dir = asrDir();
+                if (!dir.exists()) dir.mkdirs();
+                long doneBytes = 0;
+                for (int i = 0; i < VoicePipeline.PACK_FILES.length; i++) {
+                    java.io.File out = new java.io.File(dir, VoicePipeline.PACK_FILES[i]);
+                    if (out.exists() && VoicePipeline.packFileOk(i, out.length())) {
+                        doneBytes += VoicePipeline.PACK_SIZES[i];
+                        continue;
+                    }
+                    java.io.File tmp = new java.io.File(dir, VoicePipeline.PACK_FILES[i] + ".part");
+                    java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                        new java.net.URL(VoicePipeline.PACK_URLS[i]).openConnection();
+                    c.setConnectTimeout(30000); c.setReadTimeout(60000);
+                    c.setInstanceFollowRedirects(true);
+                    if (c.getResponseCode() / 100 != 2)
+                        throw new java.io.IOException("HTTP " + c.getResponseCode()
+                            + " (" + VoicePipeline.PACK_FILES[i] + ")");
+                    try (InputStream in = c.getInputStream();
+                         java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+                        byte[] buf = new byte[65536]; int n;
+                        long fileDone = 0;
+                        while ((n = in.read(buf)) > 0) {
+                            fos.write(buf, 0, n); fileDone += n;
+                            final int pct = (int) ((doneBytes + fileDone) * 100
+                                / VoicePipeline.packTotalBytes());
+                            runOnUiThread(() -> pd.setProgress(Math.min(100, pct)));
+                        }
+                    } finally { c.disconnect(); }
+                    if (!VoicePipeline.packFileOk(i, tmp.length()))
+                        throw new java.io.IOException("অসম্পূর্ণ নামানো: " + VoicePipeline.PACK_FILES[i]);
+                    if (out.exists()) out.delete();
+                    if (!tmp.renameTo(out))
+                        throw new java.io.IOException("ফাইল রাখা যায়নি: " + VoicePipeline.PACK_FILES[i]);
+                    doneBytes += VoicePipeline.PACK_SIZES[i];
+                }
+            } catch (Throwable t) {
+                error = t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage());
+            }
+            final String err = error;
+            runOnUiThread(() -> {
+                pd.dismiss();
+                if (err == null && asrPackReady()) {
+                    toast("✓ অফলাইন বাংলা ভয়েস প্যাক তৈরি — এখন ইন্টারনেট ছাড়াই ভয়েস চলবে।");
+                    if (onDone != null) onDone.run();
+                } else {
+                    new AlertDialog.Builder(this).setTitle("প্যাক নামানো যায়নি")
+                        .setMessage("ইন্টারনেট দেখে আবার চেষ্টা করুন।\n" + String.valueOf(err))
+                        .setPositiveButton("আবার চেষ্টা", (d, w) -> downloadAsrPack(onDone))
+                        .setNegativeButton("বুঝেছি", null).show();
+                }
+            });
+        }, "mathbolt-asr-download").start();
+    }
+    void transcribeOffline(final byte[] pcm) {
+        final AlertDialog pd = progressDialog("🎤 অফলাইনে শোনা হচ্ছে… (বাংলা প্যাক)");
+        new Thread(() -> {
+            try {
+                String text = sherpaTranscribe(pcm);
+                runOnUiThread(() -> { pd.dismiss(); applyTranscript(text, "অফলাইন প্যাক"); });
+            } catch (Throwable t) {
+                android.util.Log.e("MathBolt", "offline ASR failed", t);
+                runOnUiThread(() -> {
+                    pd.dismiss();
+                    showRealError("অফলাইন ভয়েসে শোনা যায়নি", t);
+                });
+            }
+        }, "mathbolt-asr").start();
+    }
+    synchronized String sherpaTranscribe(byte[] pcm) throws Exception {
+        if (asrRecognizer == null) {
+            com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig transducer =
+                new com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig();
+            transducer.setEncoder(new java.io.File(asrDir(), "encoder.onnx").getAbsolutePath());
+            transducer.setDecoder(new java.io.File(asrDir(), "decoder.onnx").getAbsolutePath());
+            transducer.setJoiner(new java.io.File(asrDir(), "joiner.onnx").getAbsolutePath());
+            com.k2fsa.sherpa.onnx.OnlineModelConfig model =
+                new com.k2fsa.sherpa.onnx.OnlineModelConfig();
+            model.setTransducer(transducer);
+            model.setTokens(new java.io.File(asrDir(), "tokens.txt").getAbsolutePath());
+            model.setNumThreads(2);
+            model.setProvider("cpu");
+            model.setModelType("zipformer2");
+            com.k2fsa.sherpa.onnx.FeatureConfig feat =
+                new com.k2fsa.sherpa.onnx.FeatureConfig();
+            feat.setSampleRate(VoicePipeline.SAMPLE_RATE);
+            feat.setFeatureDim(80);
+            feat.setDither(0.00003f);
+            com.k2fsa.sherpa.onnx.OnlineRecognizerConfig cfg =
+                new com.k2fsa.sherpa.onnx.OnlineRecognizerConfig();
+            cfg.setFeatConfig(feat);
+            cfg.setModelConfig(model);
+            cfg.setDecodingMethod("modified_beam_search");
+            cfg.setMaxActivePaths(10);
+            asrRecognizer = new com.k2fsa.sherpa.onnx.OnlineRecognizer(null, cfg);
+        }
+        com.k2fsa.sherpa.onnx.OnlineStream stream = asrRecognizer.createStream("");
+        try {
+            float[] samples = VoicePipeline.pcmToFloat(pcm, pcm.length);
+            int chunk = VoicePipeline.SAMPLE_RATE / 10;
+            for (int off = 0; off < samples.length; off += chunk) {
+                int len = Math.min(chunk, samples.length - off);
+                float[] part = new float[len];
+                System.arraycopy(samples, off, part, 0, len);
+                stream.acceptWaveform(part, VoicePipeline.SAMPLE_RATE);
+                while (asrRecognizer.isReady(stream)) asrRecognizer.decode(stream);
+            }
+            stream.acceptWaveform(new float[VoicePipeline.SAMPLE_RATE / 2],
+                VoicePipeline.SAMPLE_RATE); // tail padding flushes last words
+            stream.inputFinished();
+            while (asrRecognizer.isReady(stream)) asrRecognizer.decode(stream);
+            return asrRecognizer.getResult(stream).getText();
+        } finally {
+            try { stream.release(); } catch (Throwable ignored) {}
+        }
+    }
+    // ---- system recognizer: LAST fallback only (broken on this phone) ----
     boolean launchSystemVoice(String lang) {
         try {
             Intent vi = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
@@ -2647,114 +2990,10 @@ public class MainActivity extends Activity {
             return false;
         }
     }
-    void startInAppVoice() {
-        voiceStage = 2;
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            new AlertDialog.Builder(this).setTitle("ভয়েস পাওয়া যায়নি")
-                .setMessage("এই ফোনে ভয়েস রিকগনিশন অ্যাপ পাওয়া যায়নি (Google অ্যাপ বন্ধ/নেই হতে পারে)। Google অ্যাপ চালু করে আবার চেষ্টা করুন, অথবা লিখে/ছবিতে অঙ্ক দিন। বাংলা অফলাইনের জন্য: Settings → Voice input → Offline speech recognition → বাংলা প্যাক নামান।")
-                .setPositiveButton("বুঝেছি", null).show();
-            return;
-        }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
-            return;
-        }
-        listenStage(0);
-    }
-    void destroyRecognizer() {
-        if (recognizer != null) {
-            try { recognizer.cancel(); } catch (Throwable ignored) {}
-            try { recognizer.destroy(); } catch (Throwable ignored) {}
-            recognizer = null;
-        }
-    }
-    void listenStage(final int stage) {
-        final int gen = ++voiceGen;
-        destroyRecognizer();
-        final String lang = stage <= 1 ? "bn-BD" : "en-US";
-        try {
-            boolean onDevice = stage == 0 && Build.VERSION.SDK_INT >= 31
-                && SpeechRecognizer.isOnDeviceRecognitionAvailable(this);
-            recognizer = onDevice ? SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
-                                  : SpeechRecognizer.createSpeechRecognizer(this);
-            final boolean od = onDevice;
-            Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
-            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang);
-            i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
-            if (od) i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
-            i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
-            recognizer.setRecognitionListener(new RecognitionListener() {
-                public void onReadyForSpeech(Bundle p) {
-                    if (gen != voiceGen) return;
-                    toast("🎤 বলুন… (" + (lang.startsWith("bn") ? "বাংলা" : "English") + (od ? ", অফলাইন" : "") + ")");
-                }
-                public void onResults(Bundle results) {
-                    if (gen != voiceGen) return;
-                    ArrayList<String> list = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    destroyRecognizer();
-                    if (list != null && !list.isEmpty() && !list.get(0).trim().isEmpty()) {
-                        problemInput.setText(Solver.cleanSpoken(list.get(0)));
-                        toast("শুনেছি: " + list.get(0) + "\nঠিক আছে কিনা দেখে সমাধান চাপুন।");
-                    } else toast("কিছু শোনা যায়নি। আবার বলুন।");
-                }
-                public void onPartialResults(Bundle p) {
-                    if (gen != voiceGen) return;
-                    ArrayList<String> list = p.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    if (list != null && !list.isEmpty()) problemInput.setText(Solver.cleanSpoken(list.get(0)));
-                }
-                public void onError(int error) {
-                    if (gen != voiceGen) return; // stale callback from destroyed recognizer
-                    destroyRecognizer();
-                    boolean retryable = error == SpeechRecognizer.ERROR_CLIENT
-                        || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
-                        || error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
-                        || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
-                        || error == SpeechRecognizer.ERROR_NETWORK
-                        || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
-                        || error == SpeechRecognizer.ERROR_SERVER;
-                    if (retryable && stage < 2) {
-                        if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
-                                || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)
-                            toast("বাংলা ভয়েস এই ফোনে তৈরি নেই, অন্য উপায়ে শুনছি…");
-                        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                            if (gen == voiceGen) listenStage(stage + 1);
-                        }, 450);
-                    } else if (retryable && stage == 2) {
-                        new AlertDialog.Builder(MainActivity.this).setTitle("ভয়েস চালু করা গেল না")
-                            .setMessage("সিস্টেম ভয়েস আর অ্যাপের ভয়েস — দুটোই ব্যর্থ (error " + error + ")। Google অ্যাপ চালু আছে কিনা দেখুন; বাংলা অফলাইন প্যাক নামালে অফলাইনে চলবে: Settings → Voice input → Offline speech recognition → বাংলা। আপাতত লিখে বা ছবিতে অঙ্ক দিন।")
-                            .setPositiveButton("বুঝেছি", null).show();
-                    } else if (error == SpeechRecognizer.ERROR_NO_MATCH
-                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        toast("কিছু বোঝা যায়নি। আবার স্পষ্ট করে, কাছে থেকে বলুন।");
-                    } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                        toast("মাইক্রোফোনের অনুমতি লাগবে।");
-                    } else if (error == SpeechRecognizer.ERROR_AUDIO) {
-                        toast("মাইক্রোফোনে সমস্যা (error " + error + ")। অন্য অ্যাপ মাইক ব্যবহার করছে কিনা দেখুন।");
-                    } else {
-                        toast("ভয়েস কাজ করেনি (error " + error + ")। লিখে বা ছবি তুলে দিন।");
-                    }
-                }
-                public void onBeginningOfSpeech() {}
-                public void onRmsChanged(float r) {}
-                public void onBufferReceived(byte[] b) {}
-                public void onEndOfSpeech() {}
-                public void onEvent(int t, Bundle p) {}
-            });
-            recognizer.startListening(i);
-        } catch (Throwable e) {
-            destroyRecognizer();
-            if (stage < 2) new Handler(Looper.getMainLooper())
-                .postDelayed(() -> listenStage(stage + 1), 450);
-            else showRealError("ভয়েস চালু করা গেল না", e);
-        }
-    }
     @Override public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
         super.onRequestPermissionsResult(req, perms, grants);
         if (req == REQ_AUDIO && grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED)
-            new Handler(Looper.getMainLooper()).postDelayed(this::startInAppVoice, 350);
+            new Handler(Looper.getMainLooper()).postDelayed(this::showRecordingSheet, 250);
         else if (req == REQ_AUDIO) toast("মাইক্রোফোনের অনুমতি ছাড়া ভয়েস চলবে না। লিখে/ছবিতে অঙ্ক দিন।");
         if (req == REQ_CAM_PERM && grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) startCamera();
     }
@@ -2851,9 +3090,8 @@ public class MainActivity extends Activity {
             } else if (voiceStage == 0) {
                 voiceStage = 1;
                 toast("বাংলায় শোনা যায়নি, English-এ চেষ্টা করছি…");
-                if (!launchSystemVoice("en-US")) startInAppVoice();
-            } else if (voiceStage == 1) {
-                startInAppVoice();
+                if (!launchSystemVoice("en-US"))
+                    toast("সিস্টেম ভয়েস এই ফোনে কাজ করছে না। 🎤 বলুন দিয়ে MathBolt-এর নিজের ভয়েস ব্যবহার করুন।");
             } else {
                 toast("কিছু শোনা যায়নি। আবার স্পষ্ট করে বলুন, বা লিখে/ছবিতে দিন।");
             }
@@ -3229,31 +3467,6 @@ public class MainActivity extends Activity {
             });
         }).start();
     }
-    /** Voice pack: honest detection + jump to Google voice settings. */
-    String voicePackStatus() {
-        boolean avail = SpeechRecognizer.isRecognitionAvailable(this);
-        boolean onDevice = Build.VERSION.SDK_INT >= 31
-            && SpeechRecognizer.isOnDeviceRecognitionAvailable(this);
-        if (!avail) return "ভয়েস রিকগনিশন পাওয়া যাচ্ছে না — Google অ্যাপ চালু করুন।";
-        if (onDevice) return "অন-ডিভাইস ভয়েস আছে। বাংলা অফলাইন প্যাক নামানো থাকলে ইন্টারনেট ছাড়াই বাংলা+English মিশিয়ে বলা যাবে।";
-        return "অন-ডিভাইস ভয়েস নেই — বাংলা অফলাইন প্যাক নামাতে নিচের বোতামে যান (একবার, তারপর অফলাইন)।";
-    }
-    void openVoicePackSettings() {
-        String[] actions = {"android.settings.VOICE_INPUT_SETTINGS",
-            "android.settings.INPUT_METHOD_SETTINGS"};
-        for (String a : actions) {
-            try { startActivity(new Intent(a)); return; } catch (Throwable ignored) {}
-        }
-        try {
-            Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:com.google.android.googlequicksearchbox"));
-            startActivity(i);
-            toast("Google অ্যাপ → Voice → Offline speech recognition → বাংলা + English নামান।");
-        } catch (Throwable t) {
-            toast("Settings → Voice input → Offline speech recognition → বাংলা + English প্যাক নামান।");
-        }
-    }
-
     /** Online vision transcription (Gemini/OpenAI with user's own key). */
     void runOnlineVision(final Bitmap bmp) {
         if (bmp == null) { toast("ছবি পাওয়া যায়নি।"); return; }
@@ -3495,17 +3708,17 @@ public class MainActivity extends Activity {
         tessBtn.setOnClickListener(v -> downloadTessPack());
         page.addView(tessBtn, tbp);
         page.addView(tv("\nবাংলা+English ভয়েস (অফলাইন প্যাক)", 15, ACCENT, true));
-        page.addView(tv(voicePackStatus(), 13, MUTED, false));
+        page.addView(tv(asrPackStatus(), 13, MUTED, false));
         Button voicePackBtn = btn("🎤 অফলাইন বাংলা+English ভয়েস প্যাক নামাও", CARD2, ACCENT2, 15);
         LinearLayout.LayoutParams vbp = lp(-1, dp(52), 0); vbp.topMargin = dp(8);
-        voicePackBtn.setOnClickListener(v -> openVoicePackSettings());
+        voicePackBtn.setOnClickListener(v -> downloadAsrPack(null));
         page.addView(voicePackBtn, vbp);
-        page.addView(tv("প্যাক নামানোর পর ইন্টারনেট ছাড়াই বাংলা-ইংরেজি মিশিয়ে বললেও বুঝবে।", 13, MUTED, false));
+        page.addView(tv("প্যাক নামানোর পর ইন্টারনেট ছাড়াই বাংলা-ইংরেজি মিশিয়ে বললেও বুঝবে। Google ভয়েসের উপর নির্ভর করে না — MathBolt নিজে রেকর্ড করে শোনে।", 13, MUTED, false));
 
         page.addView(tv("\nসততার কথা · Honest limits", 15, ACCENT, true));
         page.addView(tv("কোনো অ্যাপই \"কখনো ভুল হবে না\" গ্যারান্টি দিতে পারে না। MathBolt-এর সুরক্ষা হলো যাচাই ব্যবস্থা: প্রতিটি উত্তর দ্বিতীয় পদ্ধতিতে মেলানো হয়; মিললে \"✓ যাচাইকৃত\", মেলানো না গেলে \"যাচাই করা যায়নি\", দুই পদ্ধতি আলাদা হলে দুটোই দেখিয়ে সতর্ক করা হয়। প্রমাণ ও জটিল শব্দ-অঙ্কে Online মোড সাহায্য করে, কিন্তু সেখানেও একই যাচাই-দরজা। ছবি/ভয়েসে পড়া অঙ্ক সবসময় নিজে যাচাই করে নিন।",
             13, MUTED, false));
-        page.addView(tv("\nMathBolt v1.3.0 — Engineered for Shahriar ⚡", 12, MUTED, false));
+        page.addView(tv("\nMathBolt v1.4.0 — Engineered for Shahriar ⚡", 12, MUTED, false));
 
         sv.addView(page);
         settingsDialog = new AlertDialog.Builder(this).setView(sv).create();
@@ -3519,7 +3732,10 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         voiceGen++;
-        if (recognizer != null) { try { recognizer.destroy(); } catch (Throwable ignored) {} recognizer = null; }
+        recording = false;
+        try { if (audioRec != null) { audioRec.stop(); audioRec.release(); } } catch (Throwable ignored) {}
+        audioRec = null;
+        if (asrRecognizer != null) { try { asrRecognizer.release(); } catch (Throwable ignored) {} asrRecognizer = null; }
         if (ocrClient != null) { try { ocrClient.close(); } catch (Throwable ignored) {} ocrClient = null; }
         super.onDestroy();
     }

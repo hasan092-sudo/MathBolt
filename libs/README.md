@@ -62,3 +62,22 @@ Tesseract OCR (Bengali+English script reading, v1.3.0):
   tessdata_fast models from https://github.com/tesseract-ocr/tessdata_fast
   (Apache-2.0), bundled into APK assets; the app can also re-download them
   in Settings. After extraction they work fully offline.
+
+Offline Bengali ASR (own voice pipeline, v1.4.0):
+- lib-sherpa-onnx-6.25.21.aar — com.bihe0832.android:lib-sherpa-onnx:6.25.21
+  from Maven Central (sherpa-onnx Android AAR, Apache-2.0). Native
+  libsherpa-onnx-jni.so for arm64-v8a/armeabi-v7a/x86_64 copied by build.sh.
+- lib-audio-6.25.12.aar — com.bihe0832.android:lib-audio:6.25.12 (sherpa dep)
+- lib-file-6.24.18.aar, lib-utils-common-6.12.0.aar, lib-gson-6.25.12.aar,
+  lib-log-6.10.0.aar, lib-android-6.10.0.aar, lib-android-os-6.12.0.aar,
+  lib-request-6.12.0.aar, lib-thread-5.1.7.aar, lib-encrypt-6.23.0.aar
+  — com.bihe0832.android transitive deps (Maven Central)
+- gson-2.10.1.jar — com.google.code.gson:gson:2.10.1
+- lib-onnx-6.16.7.aar — com.bihe0832.android:lib-onnx:6.16.7 (sherpa dep;
+  carries libonnxruntime.so per ABI, copied into the APK by build.sh)
+- annotations-13.0.jar — org.jetbrains:annotations:13.0
+- Bengali voice model is NOT bundled: the app auto-downloads it once
+  (~90 MB, encoder/decoder/joiner/tokens) from
+  https://huggingface.co/alphacep/vosk-model-small-streaming-bn
+  (Vosk Bengali streaming Zipformer, Apache-2.0), size-verifies each file,
+  then works fully offline.

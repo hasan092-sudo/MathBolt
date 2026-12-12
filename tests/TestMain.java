@@ -425,6 +425,30 @@ public class TestMain {
             && OcrQuality.isSolvable(mixedOcr.get(1)), mixedOcr.toString());
         check("mixed solver pH", solve("0.01 M HCl solution এর pH কত?").status != Solution.Status.UNSUPPORTED,
             solve("0.01 M HCl solution এর pH কত?").answer);
+
+        // --- own voice pipeline (v1.4.0) ---
+        byte[] pcm = new byte[3200];
+        for (int i = 0; i < 1600; i++) { int v = (int)(12000*Math.sin(i/8.0)); pcm[2*i]=(byte)v; pcm[2*i+1]=(byte)(v>>8); }
+        byte[] wav = VoicePipeline.toWav(pcm, pcm.length, 16000);
+        check("wav header RIFF/WAVE", wav.length == 44 + pcm.length
+            && wav[0]=='R' && wav[8]=='W' && wav[36]=='d', "" + wav.length);
+        check("wav sample rate 16000", (wav[24]&0xff) + ((wav[25]&0xff)<<8) == 16000, "");
+        float[] fl = VoicePipeline.pcmToFloat(pcm, pcm.length);
+        check("pcm to float range", fl.length == 1600 && Math.abs(fl[100]) <= 1f, "" + fl.length);
+        check("rms loud > silent", VoicePipeline.rmsLevel(pcm, pcm.length) > 0.05
+            && VoicePipeline.rmsLevel(new byte[3200], 3200) == 0, "");
+        check("silent guard", VoicePipeline.silent(0.001) && !VoicePipeline.silent(0.2), "");
+        check("too short guard", VoicePipeline.tooShort(100) && !VoicePipeline.tooShort(2000), "");
+        check("transcript fence strip", VoicePipeline.cleanTranscript("```\nx^2-5x+6=0\n```").equals("x^2-5x+6=0"), "");
+        check("transcript NO_SPEECH empty", VoicePipeline.cleanTranscript("NO_SPEECH").isEmpty(), "");
+        check("transcript label strip", VoicePipeline.cleanTranscript("Transcript: দুই যোগ তিন").equals("দুই যোগ তিন"), "");
+        check("garbage transcript refused", !VoicePipeline.looksLikeProblem("...?!")
+            && VoicePipeline.looksLikeProblem("x স্কয়ার বিয়োগ পাঁচ x যোগ ছয় সমান শূন্য"), "");
+        check("pack total ~94MB", VoicePipeline.packTotalBytes() > 90_000_000L
+            && VoicePipeline.packTotalBytes() < 100_000_000L, "" + VoicePipeline.packTotalBytes());
+        check("pack truncated rejected", !VoicePipeline.packFileOk(0, 1000000)
+            && VoicePipeline.packFileOk(0, VoicePipeline.PACK_SIZES[0]), "");
+        check("spoken mixed symbols", Solver.cleanSpoken("x স্কয়ার plus পাঁচ equals দশ").contains("^2"), Solver.cleanSpoken("x স্কয়ার plus পাঁচ equals দশ"));
         System.out.println("\n==== " + pass + " passed, " + fail + " failed ====");
         if (fail > 0) System.exit(1);
     }

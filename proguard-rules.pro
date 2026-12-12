@@ -14,3 +14,7 @@
 # Tesseract JNI (ben+eng OCR) — native methods must keep names
 -keep class com.googlecode.** { *; }
 -keep class cz.adaptech.** { *; }
+
+# sherpa-onnx JNI (offline Bengali ASR) — native methods must keep names
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-keep class kotlin.** { *; }
