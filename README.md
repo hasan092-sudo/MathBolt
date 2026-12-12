@@ -44,21 +44,21 @@ MathBolt solves Higher Math, Physics and Chemistry problems up to BUET admission
 ---
 
 ## Install
-1. Open the [latest release](../../releases/latest) and download `MathBolt-1.4.1.apk` (about 49 MB — includes the bundled Bangla+English OCR pack and the offline Bengali speech runtime; the ~90 MB Bengali voice model itself is a one-time in-app download, then offline forever).
+1. Open the [latest release](../../releases/latest) and download `MathBolt-1.5.0.apk` (about 49 MB — includes the bundled Bangla+English OCR pack and the offline Bengali speech runtime; the Bengali (~94 MB) + English (~73 MB) voice models are a one-time in-app download, then offline forever).
 2. Tap the downloaded file. If Android asks, allow **Install unknown apps** for your browser/file manager (this is normal for direct APK installs outside Play Store).
 3. Tap **Install**, then **Open**. No account, no sign-up, nothing to pay.
 4. Updating: install the newer APK over the old one — your history, favorites and settings stay.
 
 ## Quick start
 - **Type** a problem in the solver box and press Solve: `x^2-5x+6=0`, `d/dx sinx`, `pH of 0.01 M HCl`, `u=10 a=2 t=5`, `৫ পাউন্ড কেজিতে`.
-- **Speak**: tap **🎤 বলুন** — MathBolt records you itself (waveform + timer, up to 60 s), transcribes it (online with your key, or offline with the Bengali voice pack), shows the text editable in the box, and you press Solve. It never auto-solves unconfirmed speech.
+- **Speak**: tap **🎤 বলুন** — MathBolt records you itself (waveform + timer, up to 60 s), transcribes it (online with your key, or offline with the Bengali+English voice packs — both models listen and the better math transcript wins), shows the text editable in the box, and you press Solve. It never auto-solves unconfirmed speech.
 - **Photograph**: tap the camera, take/pick a photo of a printed problem, check the recognized text (you can edit it), then Solve.
 - **Calculate**: use the calculator pad — the answer appears live while you type, before you press `=`.
 - **Graph**: type `graph ako y=x^2-4x+3` or `x^2+y^2=25 er graph` and the graph is drawn.
 
 ## Modes: Offline / Auto / Online
 The mode switch is always visible in the header.
-- **Offline** — everything runs on the phone, zero network use: typing, voice (own recorder + offline Bengali pack), photo (bundled OCR model inside the APK), calculator, formulas, constants, converter, graphs. Works in airplane mode.
+- **Offline** — everything runs on the phone, zero network use: typing, voice (own recorder + offline Bengali+English packs), photo (bundled OCR model inside the APK), calculator, formulas, constants, converter, graphs. Works in airplane mode.
 - **Auto** — offline first; if the offline engine cannot solve it, the problem goes to the online AI (your own free key, see setup below). When **both** can solve, the two answers are cross-checked: agreement is shown as verified; disagreement is retried once, and if they still disagree it is shown as a **conflict** — neither answer is presented as certain.
 - **Online** — sends the problem to the online AI for hard word problems/proofs the offline engine cannot do. The returned answer still passes through the same verification gate; an online answer that cannot be checked locally is clearly marked **Unverified**. The app never trusts the online AI blindly.
 - If there is no key or no network, Online/Auto says exactly that and falls back to offline — it never fakes an online answer. Offline mode never touches the network.
@@ -170,10 +170,15 @@ Online mode uses **your own** API key — no secret is embedded in the APK, and 
 4. Set the header mode to **Auto** or **Online**. Never share your key with anyone; it stays on your device.
 Note: the free tier of the AI provider has its own daily quota; if it is exhausted the app says so and offline mode keeps working.
 
+## What's new in 1.5.0 — sideways photo read upright, English voice in English
+- **Photo auto-rotation:** a sideways/rotated page photo previously OCR'd into garbage. MathBolt now probes all four orientations (0/90/180/270) with ML Kit, scores each by real-word quality, stands the page upright, then reads it (tiled ML Kit + Tesseract ben+eng with grayscale/Otsu-binarized variants and PSM 6/4, best reading wins).
+- **Garbage is never called "good" again:** quality scoring was rebuilt (real-word ratio for Bangla and English, digit-letter mush like `gas10181Ti1eo`/`tain28112`, lone Bangla fragments and weird casing penalized). The exact garbage from a real rotated dense page now scores খারাপ পড়া, produces no question card, and the app guides you to crop 1–2 questions / straighten the photo / read online instead of solving garbage.
+- **English voice pack:** with only the Bengali ASR model, English speech came out as Bangla phonetics. 1.5.0 adds the sherpa-onnx streaming Zipformer **English int8** pack (k2-fsa, Apache-2.0, ~73 MB one-time download; Bengali pack ~94 MB; total ~167 MB, then offline forever). Both models transcribe the same recording and the transcript that parses as math best wins — English comes out English/math, Bangla stays Bangla. Transcript stays editable, never auto-solved. Settings shows both packs; first voice use downloads whichever is missing with progress.
+
 ## What's new in 1.4.1 — spoken math understood, clean scrolling
 - **Voice math now understood even when the offline Bengali recognizer mishears English:** speaking "x square plus five x plus one equals to zero" came back from the Bengali ASR as Bengali phonetics ("x কোস করার প্লাস্ট উইক্স প্লাস ওয়ান ইজিকোলেটো জিরো") and the solver refused it. 1.4.1 adds a strong spoken-math normalization layer: Bengali + English + Roman-Bangla number words (জিরো/শূন্য/zero, ওয়ান/এক/one … টুয়েন্টি/বিশ/twenty, হান্ড্রেড/hundred, compound numbers like টুয়েন্টি ফাইভ = 25), operators (প্লাস/প্লাস্ট +, মাইনাস/মাইনাচ −, ইকুয়াল/ইজিকোলেটো/সমান =, ইনটু ×, বাই/ভাগ ÷, স্কয়ার/কোস করার ^2, কিউব ^3, রুট √, পাওয়ার ^), functions/constants (সাইন sin, কস cos, ট্যান tan, লগ log, লন ln, ডেরিভেটিভ, ইন্টিগ্রাল, লিমিট, পাই π, থিটা θ), variables (এক্স x, ওয়াই y, জেড z) and fused mishearings (উইক্স = 5x, এক্সকোস = x^2). The recovered equation (e.g. `x^2+5x+1=0`) is shown **editable** in the box — still never auto-solved — and the same normalization applies to typed Bangla/Roman math words. If something still cannot be read, the app shows its best-effort cleaned text with a plain hint instead of parser jargon.
 - **Solve-area scrolling ghosting fixed:** the scroll view's fading edge smeared text while scrolling, transparent scroll backgrounds left trails, and card rebuilds during smooth-scroll overlapped old/new text. Backgrounds are now opaque, fading edges/overscroll glow are off, and scroll position is preserved across rebuilds.
-- 196/196 unit tests pass (14 new spoken-math tests, including the exact misheard transcript from a real phone, Bangla/English/Roman variants solving to verified roots, and honest garbage refusal without jargon).
+- 208/208 unit tests pass (12 new: rotated-page garbage quality, rotation picking, dense segmentation, English pack, BN/EN transcript selection).
 
 ## What's new in 1.4.0 — own voice pipeline, no Google-voice dependence
 - **Voice rebuilt from the root:** the phone's Google recognition service was broken (error 5 in every version), so MathBolt now **records itself** (AudioRecord 16 kHz mono, recording sheet with live waveform/timer/stop/cancel, max 60 s) and transcribes with **your own online key** (Gemini audio / OpenAI-compatible) in Auto/Online, or the **offline Bengali ASR pack** (sherpa-onnx Zipformer, Vosk bn, ~90 MB one-time in-app download with progress + size verification, then offline forever) in Offline/Auto. System recognizer is only a last fallback. Transcript is editable, never auto-solved; silent/too-short/garbage speech is refused honestly.
@@ -231,7 +236,7 @@ Note: the free tier of the AI provider has its own daily quota; if it is exhaust
 - Deferred (not in this version, no fake buttons): 3D graphing, full interactive geometry construction, double integrals, cloud sync/accounts, video explanations.
 
 ## Build from source
-Manual build, no Gradle: `./build.sh` runs the unit tests, then javac → R8 shrink → aapt2 → zipalign → apksigner, producing `build/MathBolt-1.4.1.apk`.
+Manual build, no Gradle: `./build.sh` runs the unit tests, then javac → R8 shrink → aapt2 → zipalign → apksigner, producing `build/MathBolt-1.5.0.apk`.
 - Needs JDK 17 and Android SDK 34 (build-tools 34.0.0). Point `JAVA_HOME` / `ANDROID_HOME` at yours (defaults: `~/workspace/toolchain/jdk` and `~/workspace/toolchain/android-sdk`).
 - Third-party libraries (ML Kit text recognition + AndroidX/support AARs/JARs) live in `libs/` and are **not** in this repository (binaries); see [libs/README.md](libs/README.md) for the exact list and where to download each from Google Maven / Maven Central. The debug keystore is generated by `build.sh` if missing and is not committed.
 

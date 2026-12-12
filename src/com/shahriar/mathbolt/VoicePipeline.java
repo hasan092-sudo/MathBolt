@@ -45,6 +45,70 @@ public class VoicePipeline {
         return actual >= PACK_SIZES[i] * 98 / 100;
     }
 
+    // ---- offline English ASR pack (v1.5.0) ----
+    // Root cause of "whatever I speak, it writes Bangla": only a Bengali
+    // model existed, so English speech was forced into Bangla phonetics.
+    // sherpa-onnx streaming Zipformer English int8 (k2-fsa, Apache-2.0,
+    // csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26,
+    // chunk-16-left-128 int8): ~73 MB one-time download, then offline.
+    public static final String EN_PACK_BASE =
+        "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main/";
+    public static final String[] EN_PACK_FILES = {
+        "encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt"
+    };
+    public static final String[] EN_PACK_URLS = {
+        EN_PACK_BASE + "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+        EN_PACK_BASE + "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+        EN_PACK_BASE + "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+        EN_PACK_BASE + "tokens.txt"
+    };
+    public static final long[] EN_PACK_SIZES = {71083163L, 1307236L, 259335L, 5048L};
+    public static long enPackTotalBytes() {
+        long s = 0; for (long v : EN_PACK_SIZES) s += v; return s;
+    }
+    public static boolean enPackFileOk(int i, long actual) {
+        return actual >= EN_PACK_SIZES[i] * 98 / 100;
+    }
+
+    /** How math-like / parseable a transcript is. Both BN and EN models
+     *  transcribe the same recording; the better-scoring transcript wins,
+     *  so English speech comes out English/math and Bangla stays Bangla. */
+    public static int transcriptScore(String raw) {
+        String t = cleanTranscript(raw);
+        if (t.isEmpty() || !looksLikeProblem(t)) return 0;
+        String compact = Solver.compactMath(Solver.cleanSpoken(t));
+        int score = 0;
+        if (compact.matches(".*[0-9xyz].*=.*[0-9xyz].*")) score += 60;      // equation
+        if (compact.matches(".*\\d.*[+\\-*/^].*\\d.*")) score += 30;        // arithmetic
+        if (compact.matches("(?i).*(sin|cos|tan|log|ln|sqrt|d/dx|integrate|limit).*")) score += 20;
+        int digits = 0, ops = 0;
+        for (char c : compact.toCharArray()) {
+            if (Character.isDigit(c)) digits++;
+            if ("+-*/=^".indexOf(c) >= 0) ops++;
+        }
+        score += Math.min(digits, 10) * 2 + Math.min(ops, 6) * 3;
+        // real-word ratio of the raw transcript; gibberish penalized
+        score += (int) Math.round((1.0 - OcrQuality.gibberishRatio(t)) * 30);
+        score += Math.min(OcrQuality.qualityScore(t) / 5, 20);
+        // leftover unconverted Bangla/Latin word soup after normalization
+        String cleaned = Solver.cleanSpoken(t);
+        int leftover = 0;
+        for (String tok : cleaned.split("\\s+"))
+            if (tok.length() > 2 && tok.matches(".*[\\u0980-\\u09FF].*")) leftover++;
+        score -= leftover * 8;
+        return Math.max(0, score);
+    }
+    /** 0 = first (Bangla) wins, 1 = second (English) wins. Ties keep Bangla
+     *  unless the English transcript is plainly Latin math words. */
+    public static int pickBestTranscript(String bn, String en) {
+        int sb = transcriptScore(bn), se = transcriptScore(en);
+        if (se > sb) return 1;
+        if (sb > se) return 0;
+        String e = cleanTranscript(en);
+        return e.matches("(?i).*(square|minus|plus|equals|root|sin|cos|tan|log).*")
+            && !cleanTranscript(bn).matches(".*[\\u0980-\\u09FF].*") ? 1 : 0;
+    }
+
     /** 44-byte WAV header for 16-bit mono PCM. */
     public static byte[] wavHeader(int pcmBytes, int sampleRate) {
         ByteArrayOutputStream b = new ByteArrayOutputStream(44);

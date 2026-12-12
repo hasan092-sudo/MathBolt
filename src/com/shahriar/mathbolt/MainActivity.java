@@ -2650,7 +2650,7 @@ public class MainActivity extends Activity {
     TextView recTimer, recStatus;
     LinearLayout waveBox;
     java.util.List<Double> waveLevels = new ArrayList<>();
-    com.k2fsa.sherpa.onnx.OnlineRecognizer asrRecognizer;
+    com.k2fsa.sherpa.onnx.OnlineRecognizer asrBn, asrEn;
 
     void startVoice() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -2662,8 +2662,9 @@ public class MainActivity extends Activity {
     String voicePathLabel() {
         boolean key = !getApiKey().isEmpty();
         if (!mode.equals("offline") && key) return "অনলাইনে শোনা হবে (নিজের key) · বাংলা+English মিশিয়ে বলুন";
-        if (asrPackReady()) return "অফলাইনে শোনা হবে (বাংলা প্যাক) · বাংলা+English মিশিয়ে বলুন";
-        if (mode.equals("offline")) return "অফলাইন বাংলা প্যাক নেই — রেকর্ডের পর নামানোর সুযোগ আসবে";
+        if (asrBothReady()) return "অফলাইনে শোনা হবে (বাংলা+English প্যাক) · যেভাবে বলবেন সেভাবেই উঠবে";
+        if (asrAnyReady()) return "একটা ভয়েস প্যাক আছে — অন্যটা নামালে বাংলা+English দুটোই ঠিক উঠবে";
+        if (mode.equals("offline")) return "অফলাইন ভয়েস প্যাক নেই — রেকর্ডের পর নামানোর সুযোগ আসবে";
         return "key/প্যাক নেই — রেকর্ডের পর বেছে নিতে পারবেন";
     }
     void showRecordingSheet() {
@@ -2823,19 +2824,25 @@ public class MainActivity extends Activity {
                     public void onError(String msg) {
                         runOnUiThread(() -> {
                             pd.dismiss();
-                            if (asrPackReady()) {
+                            if (asrAnyReady()) {
                                 toast("অনলাইনে শোনা যায়নি, অফলাইন প্যাকে শুনছি…");
                                 transcribeOffline(pcm);
                             } else voiceFallbackDialog(pcm, msg);
                         });
                     }
                 });
-        } else if (asrPackReady()) {
+        } else if (asrBothReady()) {
             transcribeOffline(pcm);
+        } else if (asrAnyReady()) {
+            // one pack present: fetch the other once (~73/94 MB) so English
+            // stops coming out as Bangla phonetics; fall back to the ready
+            // pack if the download fails.
+            toast("বাংলা+English দুটো প্যাকই লাগবে — বাকিটা নামাচ্ছি…");
+            downloadAsrPack(() -> transcribeOffline(pcm), () -> transcribeOffline(pcm));
         } else {
             voiceFallbackDialog(pcm, mode.equals("offline")
-                ? "অফলাইন মোডে বাংলা ভয়েস প্যাক লাগবে (একবার ~৯০ MB নামালে তারপর ইন্টারনেট ছাড়াই চলবে)।"
-                : "ভয়েস শুনতে হয় নিজের API key (অনলাইন), নয়তো অফলাইন বাংলা প্যাক (~৯০ MB, একবার) লাগবে।");
+                ? "অফলাইন মোডে বাংলা+English ভয়েস প্যাক লাগবে (একবার মোট ~১৬৭ MB নামালে তারপর ইন্টারনেট ছাড়াই চলবে)।"
+                : "ভয়েস শুনতে হয় নিজের API key (অনলাইন), নয়তো অফলাইন বাংলা+English প্যাক (মোট ~১৬৭ MB, একবার) লাগবে।");
         }
     }
     AlertDialog progressDialog(String msg) {
@@ -2846,8 +2853,8 @@ public class MainActivity extends Activity {
     void voiceFallbackDialog(final byte[] pcm, String why) {
         new AlertDialog.Builder(this).setTitle("🎤 ভয়েস শোনার উপায় বেছে নিন")
             .setMessage(why + "\n\nএই ফোনের Google ভয়েস সার্ভিস কাজ করছে না (error 5), তাই MathBolt নিজে রেকর্ড করে শোনে।")
-            .setPositiveButton("⬇ অফলাইন বাংলা প্যাক (~৯০ MB)", (d, w) ->
-                downloadAsrPack(() -> transcribeOffline(pcm)))
+            .setPositiveButton("⬇ অফলাইন বাংলা+English প্যাক (~১৬৭ MB)", (d, w) ->
+                downloadAsrPack(() -> transcribeOffline(pcm), null))
             .setNeutralButton("API key বসাই", (d, w) -> showSettings())
             .setNegativeButton("সিস্টেম ভয়েস চেষ্টা", (d, w) -> {
                 voiceStage = 0;
@@ -2855,63 +2862,81 @@ public class MainActivity extends Activity {
                     toast("সিস্টেম ভয়েস এই ফোনে নেই। প্যাক বা key-ই উপায়।");
             }).show();
     }
-    // ---- offline Bengali ASR pack (sherpa-onnx Zipformer, Vosk bn) ----
-    java.io.File asrDir() { return new java.io.File(getFilesDir(), "asr-bn"); }
-    boolean asrPackReady() {
-        for (int i = 0; i < VoicePipeline.PACK_FILES.length; i++) {
-            java.io.File f = new java.io.File(asrDir(), VoicePipeline.PACK_FILES[i]);
-            if (!f.exists() || !VoicePipeline.packFileOk(i, f.length())) return false;
+    // ---- offline BN+EN ASR packs (sherpa-onnx Zipformer) ----
+    // v1.5.0: English pack added — with only the Bengali model, English
+    // speech came out as Bangla phonetics ("যাই বলি বাংলা লেখে").
+    // Both models transcribe; math-parseability picks the winner.
+    java.io.File asrDir(String lang) { return new java.io.File(getFilesDir(), "asr-" + lang); }
+    boolean asrPackReady(String lang) {
+        String[] files = lang.equals("en") ? VoicePipeline.EN_PACK_FILES : VoicePipeline.PACK_FILES;
+        for (int i = 0; i < files.length; i++) {
+            java.io.File f = new java.io.File(asrDir(lang), files[i]);
+            boolean ok = lang.equals("en") ? VoicePipeline.enPackFileOk(i, f.length())
+                                           : VoicePipeline.packFileOk(i, f.length());
+            if (!f.exists() || !ok) return false;
         }
         return true;
     }
+    boolean asrAnyReady() { return asrPackReady("bn") || asrPackReady("en"); }
+    boolean asrBothReady() { return asrPackReady("bn") && asrPackReady("en"); }
     String asrPackStatus() {
-        return asrPackReady()
-            ? "✓ অফলাইন বাংলা ভয়েস প্যাক তৈরি আছে (sherpa-onnx Zipformer, ~৯০ MB)। ইন্টারনেট ছাড়াই বাংলা-ইংরেজি মিশিয়ে বলা যাবে; লেখাটা সবসময় যাচাই করে নিন।"
-            : "অফলাইন বাংলা ভয়েস প্যাক এখনো নামানো হয়নি। একবার ~৯০ MB নামালে তারপর ইন্টারনেট ছাড়াই চলবে (Wi-Fi-তে নামানো ভালো)। অনলাইন key থাকলে প্যাক ছাড়াই ভয়েস চলবে, আর অনলাইনে শোনা সাধারণত বেশি নিখুঁত।";
+        boolean bn = asrPackReady("bn"), en = asrPackReady("en");
+        if (bn && en) return "✓ অফলাইন বাংলা (~৯৪ MB) + English (~৭৩ MB) ভয়েস প্যাক দুটোই তৈরি। বাংলা বললে বাংলা, English বললে English/math উঠবে; লেখাটা সবসময় যাচাই করে নিন।";
+        if (bn || en) return (bn ? "বাংলা প্যাক তৈরি, English প্যাক (~৭৩ MB) বাকি" : "English প্যাক তৈরি, বাংলা প্যাক (~৯৪ MB) বাকি")
+            + " — দুটো থাকলেই বাংলা+English দুটোই ঠিক উঠবে। একবার নামালে তারপর অফলাইন।";
+        return "অফলাইন ভয়েস প্যাক এখনো নামানো হয়নি। বাংলা ~৯৪ MB + English ~৭৩ MB (মোট ~১৬৭ MB) একবার নামালে তারপর ইন্টারনেট ছাড়াই চলবে (Wi-Fi-তে নামানো ভালো)। অনলাইন key থাকলে প্যাক ছাড়াই ভয়েস চলবে, আর অনলাইনে শোনা সাধারণত বেশি নিখুঁত।";
     }
-    void downloadAsrPack(final Runnable onDone) {
+    void downloadAsrPack(final Runnable onDone, final Runnable onFail) {
         final android.app.ProgressDialog pd = new android.app.ProgressDialog(this);
-        pd.setTitle("অফলাইন বাংলা ভয়েস প্যাক");
-        pd.setMessage("নামানো হচ্ছে… (~৯০ MB, একবারই; তারপর অফলাইন)");
+        pd.setTitle("অফলাইন বাংলা+English ভয়েস প্যাক");
+        pd.setMessage("নামানো হচ্ছে… (বাংলা ~৯৪ MB + English ~৭৩ MB, একবারই; তারপর অফলাইন)");
         pd.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
         pd.setMax(100); pd.setCancelable(false); pd.show();
         new Thread(() -> {
             String error = null;
             try {
-                java.io.File dir = asrDir();
-                if (!dir.exists()) dir.mkdirs();
+                String[] langs = {"bn", "en"};
+                long total = VoicePipeline.packTotalBytes() + VoicePipeline.enPackTotalBytes();
                 long doneBytes = 0;
-                for (int i = 0; i < VoicePipeline.PACK_FILES.length; i++) {
-                    java.io.File out = new java.io.File(dir, VoicePipeline.PACK_FILES[i]);
-                    if (out.exists() && VoicePipeline.packFileOk(i, out.length())) {
-                        doneBytes += VoicePipeline.PACK_SIZES[i];
-                        continue;
+                for (String lang : langs) {
+                    boolean en = lang.equals("en");
+                    String[] files = en ? VoicePipeline.EN_PACK_FILES : VoicePipeline.PACK_FILES;
+                    String[] urls = en ? VoicePipeline.EN_PACK_URLS : VoicePipeline.PACK_URLS;
+                    long[] sizes = en ? VoicePipeline.EN_PACK_SIZES : VoicePipeline.PACK_SIZES;
+                    java.io.File dir = asrDir(lang);
+                    if (!dir.exists()) dir.mkdirs();
+                    for (int i = 0; i < files.length; i++) {
+                        java.io.File out = new java.io.File(dir, files[i]);
+                        boolean ok = en ? VoicePipeline.enPackFileOk(i, out.length())
+                                        : VoicePipeline.packFileOk(i, out.length());
+                        if (out.exists() && ok) { doneBytes += sizes[i]; continue; }
+                        java.io.File tmp = new java.io.File(dir, files[i] + ".part");
+                        java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                            new java.net.URL(urls[i]).openConnection();
+                        c.setConnectTimeout(30000); c.setReadTimeout(60000);
+                        c.setInstanceFollowRedirects(true);
+                        if (c.getResponseCode() / 100 != 2)
+                            throw new java.io.IOException("HTTP " + c.getResponseCode()
+                                + " (" + lang + "/" + files[i] + ")");
+                        try (InputStream in = c.getInputStream();
+                             java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+                            byte[] buf = new byte[65536]; int n;
+                            long fileDone = 0;
+                            while ((n = in.read(buf)) > 0) {
+                                fos.write(buf, 0, n); fileDone += n;
+                                final int pct = (int) ((doneBytes + fileDone) * 100 / total);
+                                runOnUiThread(() -> pd.setProgress(Math.min(100, pct)));
+                            }
+                        } finally { c.disconnect(); }
+                        boolean sizeOk = en ? VoicePipeline.enPackFileOk(i, tmp.length())
+                                            : VoicePipeline.packFileOk(i, tmp.length());
+                        if (!sizeOk)
+                            throw new java.io.IOException("অসম্পূর্ণ নামানো: " + lang + "/" + files[i]);
+                        if (out.exists()) out.delete();
+                        if (!tmp.renameTo(out))
+                            throw new java.io.IOException("ফাইল রাখা যায়নি: " + lang + "/" + files[i]);
+                        doneBytes += sizes[i];
                     }
-                    java.io.File tmp = new java.io.File(dir, VoicePipeline.PACK_FILES[i] + ".part");
-                    java.net.HttpURLConnection c = (java.net.HttpURLConnection)
-                        new java.net.URL(VoicePipeline.PACK_URLS[i]).openConnection();
-                    c.setConnectTimeout(30000); c.setReadTimeout(60000);
-                    c.setInstanceFollowRedirects(true);
-                    if (c.getResponseCode() / 100 != 2)
-                        throw new java.io.IOException("HTTP " + c.getResponseCode()
-                            + " (" + VoicePipeline.PACK_FILES[i] + ")");
-                    try (InputStream in = c.getInputStream();
-                         java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
-                        byte[] buf = new byte[65536]; int n;
-                        long fileDone = 0;
-                        while ((n = in.read(buf)) > 0) {
-                            fos.write(buf, 0, n); fileDone += n;
-                            final int pct = (int) ((doneBytes + fileDone) * 100
-                                / VoicePipeline.packTotalBytes());
-                            runOnUiThread(() -> pd.setProgress(Math.min(100, pct)));
-                        }
-                    } finally { c.disconnect(); }
-                    if (!VoicePipeline.packFileOk(i, tmp.length()))
-                        throw new java.io.IOException("অসম্পূর্ণ নামানো: " + VoicePipeline.PACK_FILES[i]);
-                    if (out.exists()) out.delete();
-                    if (!tmp.renameTo(out))
-                        throw new java.io.IOException("ফাইল রাখা যায়নি: " + VoicePipeline.PACK_FILES[i]);
-                    doneBytes += VoicePipeline.PACK_SIZES[i];
                 }
             } catch (Throwable t) {
                 error = t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage());
@@ -2919,24 +2944,32 @@ public class MainActivity extends Activity {
             final String err = error;
             runOnUiThread(() -> {
                 pd.dismiss();
-                if (err == null && asrPackReady()) {
-                    toast("✓ অফলাইন বাংলা ভয়েস প্যাক তৈরি — এখন ইন্টারনেট ছাড়াই ভয়েস চলবে।");
+                if (err == null && asrBothReady()) {
+                    toast("✓ বাংলা+English ভয়েস প্যাক তৈরি — এখন ইন্টারনেট ছাড়াই দুটো ভাষাই উঠবে।");
                     if (onDone != null) onDone.run();
+                } else if (onFail != null) {
+                    toast("বাকি প্যাক নামানো যায়নি — তৈরি প্যাক দিয়েই শুনছি।");
+                    onFail.run();
                 } else {
                     new AlertDialog.Builder(this).setTitle("প্যাক নামানো যায়নি")
                         .setMessage("ইন্টারনেট দেখে আবার চেষ্টা করুন।\n" + String.valueOf(err))
-                        .setPositiveButton("আবার চেষ্টা", (d, w) -> downloadAsrPack(onDone))
+                        .setPositiveButton("আবার চেষ্টা", (d, w) -> downloadAsrPack(onDone, onFail))
                         .setNegativeButton("বুঝেছি", null).show();
                 }
             });
         }, "mathbolt-asr-download").start();
     }
     void transcribeOffline(final byte[] pcm) {
-        final AlertDialog pd = progressDialog("🎤 অফলাইনে শোনা হচ্ছে… (বাংলা প্যাক)");
+        final AlertDialog pd = progressDialog("🎤 অফলাইনে শোনা হচ্ছে… (বাংলা+English প্যাক)");
         new Thread(() -> {
             try {
-                String text = sherpaTranscribe(pcm);
-                runOnUiThread(() -> { pd.dismiss(); applyTranscript(text, "অফলাইন প্যাক"); });
+                String bn = asrPackReady("bn") ? sherpaTranscribe(pcm, "bn") : "";
+                String en = asrPackReady("en") ? sherpaTranscribe(pcm, "en") : "";
+                final int pick = VoicePipeline.pickBestTranscript(
+                    VoicePipeline.cleanTranscript(bn), VoicePipeline.cleanTranscript(en));
+                final String text = pick == 1 ? en : bn;
+                final String label = pick == 1 ? "অফলাইন English প্যাক" : "অফলাইন বাংলা প্যাক";
+                runOnUiThread(() -> { pd.dismiss(); applyTranscript(text, label); });
             } catch (Throwable t) {
                 android.util.Log.e("MathBolt", "offline ASR failed", t);
                 runOnUiThread(() -> {
@@ -2946,20 +2979,21 @@ public class MainActivity extends Activity {
             }
         }, "mathbolt-asr").start();
     }
-    synchronized String sherpaTranscribe(byte[] pcm) throws Exception {
-        if (asrRecognizer == null) {
+    synchronized String sherpaTranscribe(byte[] pcm, String lang) throws Exception {
+        com.k2fsa.sherpa.onnx.OnlineRecognizer rec = lang.equals("en") ? asrEn : asrBn;
+        if (rec == null) {
             com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig transducer =
                 new com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig();
-            transducer.setEncoder(new java.io.File(asrDir(), "encoder.onnx").getAbsolutePath());
-            transducer.setDecoder(new java.io.File(asrDir(), "decoder.onnx").getAbsolutePath());
-            transducer.setJoiner(new java.io.File(asrDir(), "joiner.onnx").getAbsolutePath());
+            transducer.setEncoder(new java.io.File(asrDir(lang), "encoder.onnx").getAbsolutePath());
+            transducer.setDecoder(new java.io.File(asrDir(lang), "decoder.onnx").getAbsolutePath());
+            transducer.setJoiner(new java.io.File(asrDir(lang), "joiner.onnx").getAbsolutePath());
             com.k2fsa.sherpa.onnx.OnlineModelConfig model =
                 new com.k2fsa.sherpa.onnx.OnlineModelConfig();
             model.setTransducer(transducer);
-            model.setTokens(new java.io.File(asrDir(), "tokens.txt").getAbsolutePath());
+            model.setTokens(new java.io.File(asrDir(lang), "tokens.txt").getAbsolutePath());
             model.setNumThreads(2);
             model.setProvider("cpu");
-            model.setModelType("zipformer2");
+            model.setModelType(lang.equals("en") ? "zipformer" : "zipformer2");
             com.k2fsa.sherpa.onnx.FeatureConfig feat =
                 new com.k2fsa.sherpa.onnx.FeatureConfig();
             feat.setSampleRate(VoicePipeline.SAMPLE_RATE);
@@ -2971,9 +3005,10 @@ public class MainActivity extends Activity {
             cfg.setModelConfig(model);
             cfg.setDecodingMethod("modified_beam_search");
             cfg.setMaxActivePaths(10);
-            asrRecognizer = new com.k2fsa.sherpa.onnx.OnlineRecognizer(null, cfg);
+            rec = new com.k2fsa.sherpa.onnx.OnlineRecognizer(null, cfg);
+            if (lang.equals("en")) asrEn = rec; else asrBn = rec;
         }
-        com.k2fsa.sherpa.onnx.OnlineStream stream = asrRecognizer.createStream("");
+        com.k2fsa.sherpa.onnx.OnlineStream stream = rec.createStream("");
         try {
             float[] samples = VoicePipeline.pcmToFloat(pcm, pcm.length);
             int chunk = VoicePipeline.SAMPLE_RATE / 10;
@@ -2982,13 +3017,13 @@ public class MainActivity extends Activity {
                 float[] part = new float[len];
                 System.arraycopy(samples, off, part, 0, len);
                 stream.acceptWaveform(part, VoicePipeline.SAMPLE_RATE);
-                while (asrRecognizer.isReady(stream)) asrRecognizer.decode(stream);
+                while (rec.isReady(stream)) rec.decode(stream);
             }
             stream.acceptWaveform(new float[VoicePipeline.SAMPLE_RATE / 2],
                 VoicePipeline.SAMPLE_RATE); // tail padding flushes last words
             stream.inputFinished();
-            while (asrRecognizer.isReady(stream)) asrRecognizer.decode(stream);
-            return asrRecognizer.getResult(stream).getText();
+            while (rec.isReady(stream)) rec.decode(stream);
+            return rec.getResult(stream).getText();
         } finally {
             try { stream.release(); } catch (Throwable ignored) {}
         }
@@ -3295,11 +3330,60 @@ public class MainActivity extends Activity {
 
     static class OcrLine { String text; int x, y; OcrLine(String t, int x, int y) { text = t; this.x = x; this.y = y; } }
 
-    /** Tiled OCR: overlapping horizontal bands at full resolution, lines
-     *  merged by geometry (dedupe overlap), reading order by y then x. */
+    Bitmap rotateBitmap(Bitmap src, int deg) {
+        if (deg % 360 == 0) return src;
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        m.postRotate(deg);
+        return Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
+    }
+    /** v1.5.0 auto-rotation: Shahriar's page photo was sideways (text
+     *  vertical) and OCR returned garbage labelled "good". Probe all four
+     *  orientations with ML Kit on a downscaled copy, score by real-word
+     *  quality, then OCR the upright image. */
     void runOcr(final Bitmap bmp0) {
         lastPhoto = bmp0; ocrBitmap = bmp0;
         toast("ছবি পড়া হচ্ছে (অফলাইন OCR)…");
+        Bitmap probe = preprocessOcr(bmp0);
+        int maxDim = 1400;
+        if (probe.getWidth() > maxDim || probe.getHeight() > maxDim) {
+            float sc = Math.min((float) maxDim / probe.getWidth(), (float) maxDim / probe.getHeight());
+            probe = Bitmap.createScaledBitmap(probe,
+                Math.max(1, Math.round(probe.getWidth() * sc)),
+                Math.max(1, Math.round(probe.getHeight() * sc)), true);
+        }
+        ocrProbe(bmp0, probe, new int[]{0, 90, 180, 270}, 0, new String[4]);
+    }
+    void ocrProbe(final Bitmap bmp0, final Bitmap probe, final int[] rots,
+                  final int idx, final String[] texts) {
+        if (idx >= rots.length) {
+            int best = OcrQuality.bestRotationIndex(texts);
+            int deg = rots[best];
+            // rotationDegrees d = image is d° clockwise from upright,
+            // so rotate content back by 360-d to stand it upright.
+            Bitmap upright = deg == 0 ? bmp0 : rotateBitmap(bmp0, 360 - deg);
+            if (deg != 0) toast("ছবিটা বাঁকা ছিল — সোজা করে পড়ছি ↻");
+            lastPhoto = upright; ocrBitmap = upright;
+            runOcrUpright(upright);
+            return;
+        }
+        try {
+            ocr().process(InputImage.fromBitmap(probe, rots[idx]))
+                .addOnSuccessListener(text -> {
+                    texts[idx] = text.getText() == null ? "" : text.getText();
+                    ocrProbe(bmp0, probe, rots, idx + 1, texts);
+                })
+                .addOnFailureListener(e -> {
+                    texts[idx] = "";
+                    ocrProbe(bmp0, probe, rots, idx + 1, texts);
+                });
+        } catch (Throwable t) {
+            texts[idx] = "";
+            ocrProbe(bmp0, probe, rots, idx + 1, texts);
+        }
+    }
+    /** Tiled OCR: overlapping horizontal bands at full resolution, lines
+     *  merged by geometry (dedupe overlap), reading order by y then x. */
+    void runOcrUpright(final Bitmap bmp0) {
         final Bitmap bmp = preprocessOcr(bmp0);
         final java.util.List<Bitmap> bands = new ArrayList<>();
         final java.util.List<Integer> bandY = new ArrayList<>();
@@ -3425,26 +3509,71 @@ public class MainActivity extends Activity {
         return tessPackReady();
     }
     interface SegCallback { void onSegs(java.util.List<String> segs); }
+    /** Otsu binarization: printed text -> clean black on white for Tesseract. */
+    Bitmap binarizeOtsu(Bitmap src) {
+        try {
+            int w = src.getWidth(), h = src.getHeight();
+            int[] px = new int[w * h];
+            src.getPixels(px, 0, w, 0, 0, w, h);
+            int[] hist = new int[256];
+            int[] gray = new int[w * h];
+            for (int i = 0; i < px.length; i++) {
+                int c = px[i];
+                int g = (int) (0.299 * ((c >> 16) & 0xff) + 0.587 * ((c >> 8) & 0xff)
+                    + 0.114 * (c & 0xff));
+                gray[i] = g; hist[g]++;
+            }
+            long total = px.length, sum = 0;
+            for (int i = 0; i < 256; i++) sum += (long) i * hist[i];
+            long sumB = 0; int wB = 0, thresh = 127; double maxVar = -1;
+            for (int i = 0; i < 256; i++) {
+                wB += hist[i]; if (wB == 0) continue;
+                int wF = (int) (total - wB); if (wF == 0) break;
+                sumB += (long) i * hist[i];
+                double mB = (double) sumB / wB, mF = (double) (sum - sumB) / wF;
+                double var = (double) wB * wF * (mB - mF) * (mB - mF);
+                if (var > maxVar) { maxVar = var; thresh = i; }
+            }
+            for (int i = 0; i < px.length; i++)
+                px[i] = gray[i] <= thresh ? 0xFF000000 : 0xFFFFFFFF;
+            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            out.setPixels(px, 0, w, 0, 0, w, h);
+            return out;
+        } catch (Throwable e) { return src; }
+    }
     void runTesseract(final Bitmap bmp, final SegCallback cb) {
         if (bmp == null) { cb.onSegs(new ArrayList<>()); return; }
         new Thread(() -> {
-            java.util.List<String> segs = new ArrayList<>();
+            java.util.List<String> best = new ArrayList<>();
+            int bestScore = -1;
             com.googlecode.tesseract.android.TessBaseAPI tess = null;
             try {
                 if (ensureTessPack()) {
                     Bitmap img = preprocessOcr(bmp);
-                    if (img.getWidth() < 1600) { // tesseract likes ~300dpi text
-                        float sc = Math.min(2.2f, 2000f / Math.max(1, img.getWidth()));
-                        img = Bitmap.createScaledBitmap(img,
-                            Math.round(img.getWidth() * sc), Math.round(img.getHeight() * sc), true);
-                    }
+                    // scale toward ~300dpi text, cap size for speed/memory
+                    float sc = img.getWidth() < 1600
+                        ? Math.min(2.2f, 2000f / Math.max(1, img.getWidth()))
+                        : Math.min(1f, 2600f / Math.max(1, img.getWidth()));
+                    if (sc != 1f) img = Bitmap.createScaledBitmap(img,
+                        Math.round(img.getWidth() * sc), Math.round(img.getHeight() * sc), true);
+                    Bitmap bin = binarizeOtsu(img);
+                    // try gray+PSM6, binarized+PSM6, binarized+PSM4; best wins
+                    Bitmap[] variants = {img, bin, bin};
+                    int[] psms = {6, 6, 4};
                     tess = new com.googlecode.tesseract.android.TessBaseAPI();
-                    // init expects parent of tessdata/ folder
                     if (tess.init(getFilesDir().getAbsolutePath(), "ben+eng")) {
-                        tess.setPageSegMode(6); // uniform block of text
-                        tess.setImage(img);
-                        String text = tess.getUTF8Text();
-                        if (text != null) segs = OcrQuality.segmentText(text);
+                        for (int v = 0; v < variants.length; v++) {
+                            tess.setPageSegMode(psms[v]);
+                            tess.setImage(variants[v]);
+                            String text = tess.getUTF8Text();
+                            if (text == null) continue;
+                            java.util.List<String> segs = OcrQuality.segmentText(text);
+                            int score = OcrQuality.overallQuality(segs) * 10
+                                + Math.min(segs.size(), 10) * 15
+                                + Math.min(OcrQuality.rotationScore(text) / 50, 40);
+                            if (score > bestScore) { bestScore = score; best = segs; }
+                            if (OcrQuality.overallQuality(best) >= 85) break;
+                        }
                     }
                 }
             } catch (Throwable t) {
@@ -3452,7 +3581,7 @@ public class MainActivity extends Activity {
             } finally {
                 if (tess != null) try { tess.recycle(); } catch (Throwable ignored) {}
             }
-            final java.util.List<String> out = segs;
+            final java.util.List<String> out = best;
             runOnUiThread(() -> cb.onSegs(out));
         }).start();
     }
@@ -3734,14 +3863,14 @@ public class MainActivity extends Activity {
         page.addView(tv(asrPackStatus(), 13, MUTED, false));
         Button voicePackBtn = btn("🎤 অফলাইন বাংলা+English ভয়েস প্যাক নামাও", CARD2, ACCENT2, 15);
         LinearLayout.LayoutParams vbp = lp(-1, dp(52), 0); vbp.topMargin = dp(8);
-        voicePackBtn.setOnClickListener(v -> downloadAsrPack(null));
+        voicePackBtn.setOnClickListener(v -> downloadAsrPack(null, null));
         page.addView(voicePackBtn, vbp);
         page.addView(tv("প্যাক নামানোর পর ইন্টারনেট ছাড়াই বাংলা-ইংরেজি মিশিয়ে বললেও বুঝবে। Google ভয়েসের উপর নির্ভর করে না — MathBolt নিজে রেকর্ড করে শোনে।", 13, MUTED, false));
 
         page.addView(tv("\nসততার কথা · Honest limits", 15, ACCENT, true));
         page.addView(tv("কোনো অ্যাপই \"কখনো ভুল হবে না\" গ্যারান্টি দিতে পারে না। MathBolt-এর সুরক্ষা হলো যাচাই ব্যবস্থা: প্রতিটি উত্তর দ্বিতীয় পদ্ধতিতে মেলানো হয়; মিললে \"✓ যাচাইকৃত\", মেলানো না গেলে \"যাচাই করা যায়নি\", দুই পদ্ধতি আলাদা হলে দুটোই দেখিয়ে সতর্ক করা হয়। প্রমাণ ও জটিল শব্দ-অঙ্কে Online মোড সাহায্য করে, কিন্তু সেখানেও একই যাচাই-দরজা। ছবি/ভয়েসে পড়া অঙ্ক সবসময় নিজে যাচাই করে নিন।",
             13, MUTED, false));
-        page.addView(tv("\nMathBolt v1.4.0 — Engineered for Shahriar ⚡", 12, MUTED, false));
+        page.addView(tv("\nMathBolt v1.5.0 — Engineered for Shahriar ⚡", 12, MUTED, false));
 
         sv.addView(page);
         settingsDialog = new AlertDialog.Builder(this).setView(sv).create();
@@ -3758,7 +3887,8 @@ public class MainActivity extends Activity {
         recording = false;
         try { if (audioRec != null) { audioRec.stop(); audioRec.release(); } } catch (Throwable ignored) {}
         audioRec = null;
-        if (asrRecognizer != null) { try { asrRecognizer.release(); } catch (Throwable ignored) {} asrRecognizer = null; }
+        if (asrBn != null) { try { asrBn.release(); } catch (Throwable ignored) {} asrBn = null; }
+        if (asrEn != null) { try { asrEn.release(); } catch (Throwable ignored) {} asrEn = null; }
         if (ocrClient != null) { try { ocrClient.close(); } catch (Throwable ignored) {} ocrClient = null; }
         super.onDestroy();
     }

@@ -31,68 +31,133 @@ public class OcrQuality {
         return counted == 0 ? 1.0 : (double) bad / counted;
     }
 
-    static boolean isGibberishToken(String t) {
-        // a real math expression token (x^2-5x+6=0, 2x+3=7, 1.8e-5) is not gibberish
+private static final java.util.Set<String> KNOWN_WORDS = new java.util.HashSet<>(Arrays.asList(
+        "the","and","for","with","find","value","solve","calculate","determine","what","when","where",
+        "velocity","acceleration","mass","force","energy","power","pressure","temperature","volume",
+        "solution","equation","function","integral","derivative","limit","angle","triangle","circle",
+        "radius","height","distance","time","speed","current","voltage","resistance","charge","field",
+        "acid","base","mole","molar","concentration","reaction","electron","proton","neutron","atom",
+        "square","minus","plus","equals","equal","zero","one","two","three","four","five","six","seven",
+        "eight","nine","ten","root","sin","cos","tan","log","graph","area","ratio","percent","degree",
+        "initial","final","maximum","minimum","given","hence","prove","show","that","this","from","into",
+        "কত","এর","এবং","হলে","করো","নির্ণয়","মান","সমাধান","একটি","বস্তুর","ভর","বেগ","দূরত্ব","সময়",
+        "ত্বরণ","বল","শক্তি","চাপ","তাপমাত্রা","আয়তন","দ্রবণের","সমীকরণের","গতিশক্তি","ওজন","গাড়ি","সেকেন্ডে",
+        "যাবে","চললে","হয়","থেকে","জন্য","করে","দেওয়া","আছে","কী","কি","না","ও","বা","যদি","তবে"));
+    private static final String BN_VOWEL_SIGNS = "ািীুূৃেৈোৌংঃঁ্য";
+    private static final String BN_VOWELS = "অআইঈউঊঋএঐওঔ";
+
+    static String stripTok(String tok) {
+        return tok.replaceAll("^[\\(\\[\"'“]+|[\\)\\]\\.,;:\"'”।?!]+$", "");
+    }
+    /** 1 = real word/number/math, 0 = neutral, -1 = gibberish. v1.5.0:
+     *  rotated-page OCR mush ("gas10181Ti1eo", "tain28112", "EERE",
+     *  lone Bangla fragments) must classify as gibberish — v1.4.1 called
+     *  that page "ভালো পড়া" because any Bangla token counted as real. */
+    static int tokenClass(String tok0) {
+        String t = stripTok(tok0);
+        if (t.isEmpty()) return 0;
+        if (t.matches(".*[{}|\\~`<>#@¢£¥§©®•·].*")) return -1;
+        if (t.matches("[0-9]+(\\.[0-9]+)?%?")) return 1;                 // number
         if (t.matches(".*\\d.*") && t.matches(".*[=+\\-*/^].*")
-                && !t.matches(".*[¢£¥§©®•·~`\\\\|<>*#@].*")) return false;
-        // stray OCR symbols inside a token
-        if (t.matches(".*[¢£¥§©®°•·~`\\\\|<>].*") && !t.matches(".*\\d.*")) return true;
-        if (t.contains("*") || t.contains("#") || t.contains("@")) return true;
+                && t.matches("[A-Za-z0-9+\\-*/^=().,%°]+")) return 1;    // math expr
+        if (t.matches("[=+\\-*/^()<>≤≥√∫πθ°%]")) return 0;               // lone symbol
         boolean hasBangla = false, hasLatin = false, hasDigit = false;
         for (char c : t.toCharArray()) {
             if (isBangla(c)) hasBangla = true;
             else if (Character.isLetter(c)) hasLatin = true;
             else if (Character.isDigit(c)) hasDigit = true;
         }
-        // all-caps 2-letter non-element token (QA, ZZ) is OCR mush
-        if (t.matches("[A-Z]{2}") && !"He Li Be Ne Na Mg Al Si Cl Ar Ca Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Ag Cd Sn Sb Te Xe Cs Ba Pt Au Hg Pb Bi Po At Rn Fr Ra Th Pa Np Pu".contains(t)) return true;
-        // Bangla+Latin fused in one token = OCR mush (real mixed text keeps words separate)
-        if (hasBangla && hasLatin) return true;
-        if (hasLatin && !t.matches("(?i)[a-z]+/[a-z]+")) {
-            String letters = t.replaceAll("[^A-Za-z]", "");
-            // consonant-only cluster with no vowel (A1iK has vowel; tf, QA, Y49 style)
-            if (letters.length() >= 2 && !letters.matches("(?i).*[aeiouy].*")
-                    && !letters.matches("(?i)(pH|Ksp|Ka|Kb|Kw|HCl|NaOH|H2SO4|CO2|NH3|CH4)")) {
-                // allow known chemistry/element-ish short forms
-                if (!(letters.length() <= 3 && letters.equals(letters.toUpperCase())
-                        && hasDigit)) return true;
-            }
-            // digit fused inside letters like A1iK, Y49, a1tf — except chemical
-            // formulas / units (H2SO4, CO2, cm3, m2, x2) and powers
-            if (hasDigit && t.matches(".*[A-Za-z]\\d[A-Za-z].*")
-                    && !t.matches("(?i)[A-Z][a-z]?\\d+([A-Z][a-z]?\\d*)*")
-                    && !t.matches("(?i)(cm|mm|km|kg|ml|mol|atm|hz|kw|mw)\\d+")) return true;
-            if (hasDigit && t.matches("[A-Za-z]\\d{2,}.*")) return true; // Y49+
+        if (hasBangla && (hasLatin || hasDigit)) return -1;              // fused mush
+        if (hasBangla) {
+            if (KNOWN_WORDS.contains(t)) return 1;
+            if (t.length() <= 1) return -1;                              // ই, টি fragments
+            boolean vowel = false;
+            for (char c : t.toCharArray())
+                if (BN_VOWEL_SIGNS.indexOf(c) >= 0 || BN_VOWELS.indexOf(c) >= 0) vowel = true;
+            if (!vowel) return -1;                                       // সস, সত, ইক
+            if (t.length() == 2 && !KNOWN_WORDS.contains(t)) return 0;   // বি, পু unsure
+            return 1;
         }
-        // lone symbol-ish token
-        if (!hasBangla && !hasLatin && !hasDigit) return true;
-        return false;
+        if (hasLatin) {
+            String low = t.toLowerCase();
+            if (KNOWN_WORDS.contains(low)) return 1;
+            if (t.matches("(?i)(pH|Ksp|Ka|Kb|Kw|HCl|NaOH|H2SO4|CO2|NH3|CH4|H2O|O2|N2|"
+                    + "kg|mg|cm|mm|km|ml|mol|atm|hz|kw|mw|pa|ev|si|ac|dc)")) return 1;
+            if (hasDigit) {
+                // chemical formula / unit+power / variable+digit only
+                if (t.matches("([A-Z][a-z]?\\d*)+")) return 1;
+                if (t.matches("(?i)(cm|mm|km|kg|ml|m|s|a|v|w|j|n|k)\\d+")) return 1;
+                if (t.matches("[a-zA-Z]\\d")) return 1;
+                if (t.matches("\\d+(\\.\\d+)?[eE][+\\-]?\\d+")) return 1;
+                return -1;                                               // gas10181Ti1eo, tain28112, a24age1qf
+            }
+            if (!t.matches("[A-Za-z]+(/[A-Za-z]+)?")) return -1;
+            // weird casing: EERE, ASSoy, Ti1eo-style mixed case
+            boolean allUpper = t.equals(t.toUpperCase()), allLower = t.equals(low);
+            boolean capitalized = t.length() > 1 && Character.isUpperCase(t.charAt(0))
+                && t.substring(1).equals(t.substring(1).toLowerCase());
+            if (!allLower && !capitalized) {
+                if (allUpper && t.length() == 2 && !"He Li Be Ne Na Mg Al Si Cl Ar Ca Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Ag Cd Sn Sb Te Xe Cs Ba Pt Au Hg Pb Bi Po At Rn Fr Ra Th Pa Np Pu".contains(t)) return -1;
+                if (!(allUpper && t.length() <= 3)) return -1;
+            }
+            if (t.length() == 1) return "xytuvabcnmpqrsz".contains(low) ? 1 : 0;
+            if (!low.matches(".*[aeiou].*") && !low.matches("(pH|ksp|hcl|naoh)")) return -1;
+            if (low.matches(".*[^aeiou]{5,}.*")) return -1;              // consonant mush
+            if (low.matches(".*(.)\1\1.*")) return -1;                 // triple repeat
+            if (allUpper && t.length() >= 4) return -1;                  // EERE
+            return 1;
+        }
+        return hasDigit ? 0 : -1;
     }
 
-    /** Reading-quality score 0..100 for one question text. */
+    static boolean isGibberishToken(String t) { return tokenClass(t) < 0; }
+
+/** Reading-quality score 0..100. Real-word ratio dominates: garbage
+     *  from a sideways dense page scores low even though it is long. */
     public static int qualityScore(String s) {
         if (s == null) return 0;
         String t = s.trim();
         if (t.length() < 3) return 0;
-        double gib = gibberishRatio(t);
-        int score = 100;
-        score -= (int) Math.round(gib * 90);
         String[] toks = t.split("\\s+");
-        if (toks.length <= 2) score -= 35;
-        else if (toks.length <= 4) score -= 15;
-        if (t.length() < 10) score -= 20;
-        boolean hasMath = t.matches("(?s).*(=|\\+|-|\\*|/|\\^|\\?|%|sqrt|sin|cos|tan|log|ln|pH|mol|M\\b).*")
-            || t.contains("\u09AE\u09BE\u09A8") || t.contains("\u09A8\u09BF\u09B0\u09CD\u09A3\u09AF\u09BC")
-            || t.contains("\u0995\u09A4") || t.contains("\u09B8\u09AE\u09BE\u09A7\u09BE\u09A8");
-        if (!hasMath) score -= 15;
-        // real words (Bangla word or English word >=3 letters with vowel)
-        int realWords = 0;
+        int good = 0, bad = 0, counted = 0;
         for (String tok : toks) {
-            if (tok.length() >= 3 && (isBangla(tok.charAt(0))
-                    || tok.matches("(?i)[a-z]{3,}.*") && tok.matches("(?i).*[aeiou].*"))) realWords++;
+            if (stripTok(tok).isEmpty()) continue;
+            counted++;
+            int c = tokenClass(tok);
+            if (c > 0) good++; else if (c < 0) bad++;
         }
-        if (realWords == 0 && !t.contains("=")) score -= 25;
+        if (counted == 0) return 0;
+        double goodRatio = (double) good / counted;
+        double badRatio = (double) bad / counted;
+        int score = (int) Math.round(goodRatio * 85 + (1 - badRatio) * 15);
+        boolean hasMath = t.matches("(?s).*(=|\\+|-|\\*|/|\\^|\\?|%|sqrt|sin|cos|tan|log|ln|pH|mol).*")
+            || t.contains("মান") || t.contains("নির্ণয়") || t.contains("কত")
+            || t.contains("সমাধান") || t.toLowerCase().contains("find")
+            || t.toLowerCase().contains("solve");
+        if (!hasMath) score -= 10;
+        if (counted <= 2 && !t.contains("=")) score -= 30;
+        else if (counted <= 4 && !t.contains("=")) score -= 12;
+        if (badRatio >= 0.35) score = Math.min(score, 30);
+        else if (badRatio >= 0.22) score = Math.min(score, 44);
         return Math.max(0, Math.min(100, score));
+    }
+
+    /** Score of one OCR orientation result: quality + amount of real text.
+     *  Used to pick upright rotation (0/90/180/270) for sideways pages. */
+    public static int rotationScore(String text) {
+        if (text == null || text.trim().isEmpty()) return 0;
+        int q = qualityScore(text);
+        int good = 0;
+        for (String tok : text.trim().split("\\s+")) if (tokenClass(tok) > 0) good++;
+        return q * 10 + Math.min(good, 200);
+    }
+    public static int bestRotationIndex(String[] textsByRotation) {
+        int best = 0, bestScore = -1;
+        for (int i = 0; i < textsByRotation.length; i++) {
+            int sc = rotationScore(textsByRotation[i]);
+            if (sc > bestScore) { bestScore = sc; best = i; }
+        }
+        return best;
     }
 
     public static String qualityLabel(int score) {
@@ -121,7 +186,7 @@ public class OcrQuality {
     /** May this OCR-read card be solved at all? Garbage never gets an answer. */
     public static boolean isSolvable(String s) {
         if (isFragment(s)) return false;
-        return qualityScore(s) >= 45;
+        return qualityScore(s) >= 45 && gibberishRatio(s) < 0.35;
     }
 
     static boolean isHeader(String t) {
@@ -152,7 +217,7 @@ public class OcrQuality {
                 // must not dilute into one fake "question")
                 String bare = MARKER.matcher(t).replaceFirst("").trim();
                 if (gibberishRatio(bare) >= 0.5) continue;
-                if (gibberishRatio(bare) >= 0.34 && !bare.contains("=") && !bare.contains("?")) continue;
+                if (gibberishRatio(bare) >= 0.34 && !(bare.contains("=") && qualityScore(bare) >= 45)) continue;
                 if (bare.split("\\s+").length <= 3 && qualityScore(bare) < 35
                         && !bare.contains("=")) continue;
                 Matcher m = MARKER.matcher(t);
@@ -176,7 +241,7 @@ public class OcrQuality {
         for (String q : raw) {
             String t = q.trim();
             if (t.length() > 600) t = t.substring(0, 600);
-            if (isFragment(t)) {
+            if (isFragment(t) || qualityScore(t) < 45) {
                 // short continuation that still carries content joins previous
                 if (!out.isEmpty() && t.length() >= 8 && gibberishRatio(t) < 0.45) {
                     int last = out.size() - 1;

@@ -493,6 +493,38 @@ public class TestMain {
         Solution garb = solve("কোস করার প্লাস্ট উইক্স ব্লাব্লা");
         check("garbage honest no jargon", garb.status == Solution.Status.UNSUPPORTED
             && !garb.toText(true).contains("bad character"), garb.toText(true));
+
+        // --- v1.5.0: rotated dense page garbage must never be "good" ---
+        String vidGarbage = "সস ey gas10181Ti1eo} HI tain28112 ই ই 111af tee ই a4 টি ay ই EERE ও 22ASS9oy a4 48 28; ই; বি a24age1qf Here ইক সত=ঃ Ss পু। টি B25E288 4 3";
+        check("video garbage quality low", OcrQuality.qualityScore(vidGarbage) < 45,
+            "" + OcrQuality.qualityScore(vidGarbage));
+        check("video garbage not solvable", !OcrQuality.isSolvable(vidGarbage), "");
+        check("video garbage no cards", OcrQuality.segmentText(vidGarbage).isEmpty(),
+            OcrQuality.segmentText(vidGarbage).toString());
+        check("good bangla math quality", OcrQuality.qualityScore(
+            "একটি বস্তুর ভর 5 kg এবং বেগ 10 m/s হলে গতিশক্তি নির্ণয় করো।") >= 70,
+            "" + OcrQuality.qualityScore("একটি বস্তুর ভর 5 kg এবং বেগ 10 m/s হলে গতিশক্তি নির্ণয় করো।"));
+        check("good english math quality", OcrQuality.qualityScore(
+            "Find the value of x if x squared minus five x plus six equals zero.") >= 70,
+            "" + OcrQuality.qualityScore("Find the value of x if x squared minus five x plus six equals zero."));
+        check("rotation pick upright", OcrQuality.bestRotationIndex(new String[]{
+            vidGarbage, "1. একটি বস্তুর ভর 5 kg হলে ওজন কত? g = 9.8 m/s^2",
+            "x9q zzz 111af", "EERE 22ASS9oy"}) == 1, "");
+        check("dense numbered segmentation", OcrQuality.segmentText(
+            "1. 0.01 M HCl দ্রবণের pH কত?\n2. x^2-5x+6=0 সমীকরণের সমাধান নির্ণয় করো।\n3. একটি গাড়ি 20 m/s বেগে চললে 5 সেকেন্ডে কত দূর যাবে?").size() == 3, "");
+        // --- v1.5.0: English ASR pack + transcript selection ---
+        check("en pack total ~73MB", VoicePipeline.enPackTotalBytes() > 70_000_000L
+            && VoicePipeline.enPackTotalBytes() < 76_000_000L, "" + VoicePipeline.enPackTotalBytes());
+        check("en pack truncated rejected", !VoicePipeline.enPackFileOk(0, 1000000)
+            && VoicePipeline.enPackFileOk(0, VoicePipeline.EN_PACK_SIZES[0]), "");
+        check("english transcript wins", VoicePipeline.pickBestTranscript(
+            "এক্স কোস করার প্লাস্ট ব্লাব্লা জিরো",
+            "x square minus five x plus six equals zero") == 1, "");
+        check("bangla transcript wins", VoicePipeline.pickBestTranscript(
+            "এক্স স্কয়ার মাইনাস ফাইভ এক্স প্লাস সিক্স সমান জিরো",
+            "ex square minus blabla equals") == 0, "");
+        check("transcript score equation high", VoicePipeline.transcriptScore(
+            "x square minus five x plus six equals zero") > VoicePipeline.transcriptScore("blabla zzz qqq"), "");
         System.out.println("\n==== " + pass + " passed, " + fail + " failed ====");
         if (fail > 0) System.exit(1);
     }
